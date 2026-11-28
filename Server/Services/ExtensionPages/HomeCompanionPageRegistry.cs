@@ -1,4 +1,5 @@
 using System.Reflection;
+using HomeCompanion.Abstractions.Extensions;
 using HomeCompanion.Extensions;
 using Microsoft.Extensions.Options;
 
@@ -39,48 +40,51 @@ public sealed class HomeCompanionPageRegistry(IOptions<HomeCompanionPageRegistra
 
         foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
         {
-            var assemblyName = assembly.GetName().Name;
-            if (assemblyName is null || !assemblyName.StartsWith("HomeCompanion", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (assembly.GetTypes().Any(type => type.IsDefined(typeof(Microsoft.AspNetCore.Components.RouteAttribute), inherit: false)))
+            if (ContainsBlazorPagesMarker(assembly))
                 discoveredAssemblies.Add(assembly);
         }
 
-        if (string.IsNullOrWhiteSpace(AppContext.BaseDirectory))
-            return discoveredAssemblies;
-
-        foreach (var dllPath in Directory.EnumerateFiles(AppContext.BaseDirectory, "HomeCompanion*.dll", SearchOption.TopDirectoryOnly))
+        if (!string.IsNullOrWhiteSpace(AppContext.BaseDirectory))
         {
-            Assembly? assembly = null;
-            try
+            foreach (var dllPath in Directory.EnumerateFiles(AppContext.BaseDirectory, "*.dll", SearchOption.TopDirectoryOnly))
             {
-                assembly = Assembly.LoadFrom(dllPath);
-            }
-            catch (FileLoadException)
-            {
-                // assembly is already loaded or otherwise not ready to be reloaded; use the loaded copy instead.
-            }
-            catch (BadImageFormatException)
-            {
-                // ignore non-managed assemblies in the app base directory.
-            }
-            catch (FileNotFoundException)
-            {
-                // ignore assemblies that disappear during discovery.
-            }
+                Assembly? assembly = null;
+                try
+                {
+                    assembly = Assembly.LoadFrom(dllPath);
+                }
+                catch (FileLoadException)
+                {
+                    continue;
+                }
+                catch (BadImageFormatException)
+                {
+                    continue;
+                }
+                catch (FileNotFoundException)
+                {
+                    continue;
+                }
 
-            if (assembly is null)
-                continue;
-
-            var loadedAssemblyName = assembly.GetName().Name;
-            if (loadedAssemblyName is null || !loadedAssemblyName.StartsWith("HomeCompanion", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (assembly.GetTypes().Any(type => type.IsDefined(typeof(Microsoft.AspNetCore.Components.RouteAttribute), inherit: false)))
-                discoveredAssemblies.Add(assembly);
+                if (ContainsBlazorPagesMarker(assembly))
+                    discoveredAssemblies.Add(assembly);
+            }
         }
 
         return discoveredAssemblies;
+    }
+
+    private static bool ContainsBlazorPagesMarker(Assembly assembly)
+    {
+        try
+        {
+            return assembly.GetTypes().Any(type =>
+                type is { IsClass: true, IsAbstract: false }
+                && typeof(IHomeCompanionBlazorPages).IsAssignableFrom(type));
+        }
+        catch (ReflectionTypeLoadException)
+        {
+            return false;
+        }
     }
 }

@@ -247,7 +247,7 @@ The value reference resolver accepts flexible formats and normalizes internally,
 
 `ILogic` implementations can bind properties of type `IValue` / `IValue<T>` by attribute and/or configuration.
 
-- attribute: `[ValueBinding("...")]` on writable logic property
+- attribute: `[ValueBinding("...")]` on a writable logic property
 - config override: `HomeCompanion:LogicValueBindings` dictionary
   - key: `FullLogicTypeName.PropertyName` or `LogicTypeName.PropertyName`
   - value: value reference string in any supported resolver format
@@ -856,3 +856,21 @@ Extension activation note:
 See [Integrations.Influx/README.md](Integrations.Influx/README.md) for integration-specific API and usage details.
 
 If you have a `HomeCompanion.Local.Server` host, you can also reference the `HomeCompanion.Integrations.Influx` project directly to get the DLL in the output folder without needing to copy it manually. This is useful for local development and testing. So far there's no separate package published for the Influx integration.
+
+### Razor pages in public and extension assemblies
+
+Extensions and public projects may provide routable Blazor pages without copying `.razor` files into the local executable host. The mechanism is:
+
+- build the public UI project or extension as `Microsoft.NET.Sdk.Razor`;
+- add an `IHomeCompanionBlazorPages` marker implementation in the assembly;
+- place `@page` components directly in the public project, with `@rendermode InteractiveServer` and a project `_Imports.razor` when needed;
+- register navigation metadata through `IExtensionRegistration` and `HomeCompanionPageRegistrationOptions`;
+- let `HomeCompanionPageRegistry` discover marked assemblies dynamically for both the Blazor `Router` and ASP.NET Core endpoint mapping.
+
+The executable host remains responsible for `AddRazorComponents`, `MapStaticAssets`, and `MapRazorComponents<App>()`; public page assemblies must not duplicate route templates or provide host wrapper pages. A local host should also project-reference the public RCL so its assembly and static assets are present in the output.
+
+See [Razor pages in public projects](docs/Razor%20pages%20in%20public%20projects.md) for the complete contract, examples, discovery behavior, route-collision rules, and local-host setup.
+
+Important static asset note for library hosts:
+
+- UI files from `HomeCompanion.Server` are served from `_content/HomeCompanion.Server/*`

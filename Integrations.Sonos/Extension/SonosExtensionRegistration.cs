@@ -44,8 +44,6 @@ public sealed class SonosExtensionRegistration : IExtensionRegistration
                 Category = "Media",
                 Order = 200,
             });
-
-            options.Assemblies.Add(typeof(HomeCompanion.Integrations.Sonos.SonosPage).Assembly);
         });
     }
 }

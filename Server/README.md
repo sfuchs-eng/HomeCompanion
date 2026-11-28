@@ -103,3 +103,11 @@ To correctly serve all UI assets, including Blazor framework files like `/_frame
 - `app.MapRazorComponents<App>().AddInteractiveServerRenderMode()`
 
 `app.MapHomeCompanionServer()` configures middleware and MCP endpoints, but it intentionally does not map Razor component endpoints or static web assets.
+
+## Extension Razor pages
+
+Public extension assemblies may contribute routable pages directly as Razor class libraries. They mark the assembly with `IHomeCompanionBlazorPages`, contribute `@page` components and `_Imports.razor`, and register page navigation metadata through `IExtensionRegistration`.
+
+The executable host uses `IHomeCompanionPageRegistry` to add discovered assemblies to both interactive routing and ASP.NET Core endpoint mapping. A host must not create duplicate route wrapper pages for public RCL routes.
+
+See [Razor pages in public projects](../docs/Razor%20pages%20in%20public%20projects.md) for the complete implementation contract.

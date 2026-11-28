@@ -1,3 +1,4 @@
+using HomeCompanion.Abstractions.Extensions;
 using HomeCompanion.Extensions;
 using HomeCompanion.Integrations.Sonos;
 using Microsoft.Extensions.DependencyInjection;
@@ -37,17 +38,40 @@ public class SonosExtensionRegistrationTests
         var pagePath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../Integrations.Sonos/Pages/SonosPage.razor"));
         var source = File.ReadAllText(pagePath);
 
-        Assert.That(source, Does.Contain("@rendermode InteractiveServer"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Does.Contain("@page \"/sonos\""));
+            Assert.That(source, Does.Contain("@rendermode InteractiveServer"));
+        });
     }
 
     [Test]
-    public void HostApp_ExposesSonosRoute()
+    public void HostApp_DoesNotContainSonosPageStub()
     {
         var pagePath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../Server/Components/Pages/Sonos.razor"));
-        var source = File.ReadAllText(pagePath);
 
-        Assert.That(source, Does.Contain("@page \"/sonos\""));
-        Assert.That(source, Does.Contain("<SonosPage />"));
+        Assert.That(File.Exists(pagePath), Is.False);
+    }
+
+    [Test]
+    public void SonosRazorProject_ProvidesComponentImports()
+    {
+        var importsPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../Integrations.Sonos/_Imports.razor"));
+        var source = File.ReadAllText(importsPath);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Does.Contain("@using Microsoft.AspNetCore.Components"));
+            Assert.That(source, Does.Contain("@using Microsoft.AspNetCore.Components.Web"));
+        });
+    }
+
+    [Test]
+    public void SonosAssembly_MarksBlazorPages()
+    {
+        Assert.That(typeof(SonosPage).Assembly.GetTypes()
+            .Any(type => typeof(IHomeCompanionBlazorPages).IsAssignableFrom(type) && type is { IsClass: true, IsAbstract: false }),
+            Is.True);
     }
 
     private sealed class TestExtensionRegistrationContext : IExtensionRegistrationContext
