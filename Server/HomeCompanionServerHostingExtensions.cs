@@ -1,7 +1,9 @@
+using HomeCompanion.Core.Mcp;
 using HomeCompanion.Extensions;
 using HomeCompanion.Server.Components;
 using HomeCompanion.Server.Calendar;
 using HomeCompanion.Server.Mcp;
+using HomeCompanion.Server.MemoryDiagnostics;
 using HomeCompanion.Server.Quartz;
 using HomeCompanion.Server.Services;
 using HomeCompanion.Server.SystemInfo;
@@ -71,6 +73,11 @@ public static class HomeCompanionServerHostingExtensions
             options.WaitForJobsToComplete = quartzFileStoreOptions.WaitForJobsToComplete;
         });
         services.AddHostedService<QuartzSchedulerConfiguratorHostedService>();
+
+        services.Configure<MemoryDiagnosticsOptions>(configuration.GetSection(MemoryDiagnosticsOptions.SectionName));
+        services.AddSingleton<MemoryDiagnosticsService>();
+        services.AddSingleton<IMcpMemoryDiagnosticsService>(sp => sp.GetRequiredService<MemoryDiagnosticsService>());
+        services.AddHostedService(sp => sp.GetRequiredService<MemoryDiagnosticsService>());
 
         return services;
     }

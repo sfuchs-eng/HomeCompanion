@@ -26,7 +26,7 @@ else
             <div class="card">
                 <div class="card-body">
                     <h4 class="card-title">Players</h4>
-                    @foreach (var player in _system.Players)
+                    @foreach (var player in _system.Players.OrderBy(player => player.Name, StringComparer.OrdinalIgnoreCase).ThenBy(player => player.Id, StringComparer.OrdinalIgnoreCase))
                     {
                         <div class="d-flex justify-content-between align-items-center border-bottom py-2">
                             <div>

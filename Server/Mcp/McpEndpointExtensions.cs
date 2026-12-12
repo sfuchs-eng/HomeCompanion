@@ -32,6 +32,41 @@ public static class McpEndpointExtensions
             endpoint = "/api/mcp",
         }));
 
+        group.MapGet("/memory-snapshots/{id}/download", (
+            HttpContext context,
+            IOptions<McpApiOptions> options,
+            IMcpMemoryDiagnosticsService memoryDiagnostics,
+            string id) =>
+        {
+            if (!IsAuthorized(context, options.Value))
+                return Results.Unauthorized();
+
+            var path = memoryDiagnostics.GetRawDumpPath(id);
+            if (path is null)
+            {
+                var availability = memoryDiagnostics.GetAvailability();
+                if (!availability.Enabled)
+                    return Results.Json(new { error = $"Memory snapshot collection is unavailable: {availability.Reason}" }, statusCode: 503);
+
+                return Results.NotFound();
+            }
+
+            return Results.File(path, "application/octet-stream", Path.GetFileName(path));
+        });
+
+        group.MapGet("/memory-snapshots/{id}/summary", (
+            HttpContext context,
+            IOptions<McpApiOptions> options,
+            IMcpMemoryDiagnosticsService memoryDiagnostics,
+            string id) =>
+        {
+            if (!IsAuthorized(context, options.Value))
+                return Results.Unauthorized();
+
+            var snapshot = memoryDiagnostics.GetMemorySnapshot(id);
+            return snapshot is null ? Results.NotFound() : Results.Json(snapshot, JsonOptions);
+        });
+
         group.MapPost("", HandleJsonRpcAsync);
 
         return endpoints;
@@ -40,6 +75,7 @@ public static class McpEndpointExtensions
     private static async Task<Results<Ok<McpJsonRpcResponse>, UnauthorizedHttpResult, StatusCodeHttpResult>> HandleJsonRpcAsync(
         HttpContext context,
         IMcpIntrospectionService introspection,
+        IMcpMemoryDiagnosticsService memoryDiagnostics,
         IOptions<McpApiOptions> options,
         CancellationToken cancellationToken)
     {
@@ -67,7 +103,7 @@ public static class McpEndpointExtensions
             });
         }
 
-        var response = DispatchRequest(request, introspection);
+        var response = await DispatchRequest(request, introspection, memoryDiagnostics, cancellationToken).ConfigureAwait(false);
         return TypedResults.Ok(response);
     }
 
@@ -95,7 +131,11 @@ public static class McpEndpointExtensions
         return CryptographicOperations.FixedTimeEquals(leftBytes, rightBytes);
     }
 
-    private static McpJsonRpcResponse DispatchRequest(McpJsonRpcRequest request, IMcpIntrospectionService introspection)
+    private static async Task<McpJsonRpcResponse> DispatchRequest(
+        McpJsonRpcRequest request,
+        IMcpIntrospectionService introspection,
+        IMcpMemoryDiagnosticsService memoryDiagnostics,
+        CancellationToken cancellationToken)
     {
         if (!string.Equals(request.Jsonrpc, "2.0", StringComparison.Ordinal))
         {
@@ -124,12 +164,17 @@ public static class McpEndpointExtensions
             }),
             "notifications/initialized" => Success(request.Id, new { }),
             "tools/list" => Success(request.Id, new { tools = GetTools() }),
-            "tools/call" => HandleToolsCall(request.Id, request.Params, introspection),
+            "tools/call" => await HandleToolsCall(request.Id, request.Params, introspection, memoryDiagnostics, cancellationToken).ConfigureAwait(false),
             _ => Error(request.Id, -32601, "Method not found"),
         };
     }
 
-    private static McpJsonRpcResponse HandleToolsCall(JsonElement? id, JsonElement? @params, IMcpIntrospectionService introspection)
+    private static async Task<McpJsonRpcResponse> HandleToolsCall(
+        JsonElement? id,
+        JsonElement? @params,
+        IMcpIntrospectionService introspection,
+        IMcpMemoryDiagnosticsService memoryDiagnostics,
+        CancellationToken cancellationToken)
     {
         if (@params is null
             || !@params.Value.TryGetProperty("name", out var nameElement)
@@ -149,6 +194,16 @@ public static class McpEndpointExtensions
             "list_logic_instances" => ToolSuccess(id, introspection.ListLogicInstances()),
             "list_container_value_properties" => HandleListContainerValueProperties(id, introspection, hasArguments ? argumentsElement : default),
             "get_value_info" => HandleGetValueInfo(id, introspection, hasArguments ? argumentsElement : default),
+            "get_present_memory_status" => ToolSuccess(id, memoryDiagnostics.GetPresentMemoryStatus()),
+            "list_memory_snapshots" => HandleUnavailableMemoryTool(id, memoryDiagnostics)
+                ?? ToolSuccess(id, memoryDiagnostics.ListMemorySnapshots()),
+            "get_memory_snapshot" => HandleUnavailableMemoryTool(id, memoryDiagnostics)
+                ?? HandleGetMemorySnapshot(id, memoryDiagnostics, hasArguments ? argumentsElement : default),
+            "capture_memory_snapshot" => HandleUnavailableMemoryTool(id, memoryDiagnostics) is { } unavailable
+                ? unavailable
+                : await HandleCaptureMemorySnapshot(id, memoryDiagnostics, hasArguments ? argumentsElement : default, cancellationToken).ConfigureAwait(false),
+            "get_memory_dump" => HandleUnavailableMemoryTool(id, memoryDiagnostics)
+                ?? HandleGetMemoryDump(id, memoryDiagnostics, hasArguments ? argumentsElement : default),
             _ => Error(id, -32601, $"Unknown tool: {toolName}"),
         };
     }
@@ -279,6 +334,127 @@ public static class McpEndpointExtensions
                     additionalProperties = false,
                 },
             },
+            new
+            {
+                name = "get_present_memory_status",
+                description = "Get the current memory status.",
+                inputSchema = new
+                {
+                    type = "object",
+                    properties = new { },
+                    additionalProperties = false,
+                },
+            },
+            new
+            {
+                name = "list_memory_snapshots",
+                description = "List available memory snapshots.",
+                inputSchema = new
+                {
+                    type = "object",
+                    properties = new { },
+                    additionalProperties = false,
+                },
+            },
+            new
+            {
+                name = "get_memory_snapshot",
+                description = "Get details of a specific memory snapshot.",
+                inputSchema = new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        id = new { type = "string", description = "Snapshot ID." },
+                    },
+                    required = new[] { "id" },
+                    additionalProperties = false,
+                },
+            },
+            new
+            {
+                name = "capture_memory_snapshot",
+                description = "Capture a new memory snapshot.",
+                inputSchema = new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        role = new { type = "string", description = "Optional snapshot role: present, startup, or 48h." },
+                    },
+                    additionalProperties = false,
+                },
+            },
+            new
+            {
+                name = "get_memory_dump",
+                description = "Get a raw memory dump for a snapshot.",
+                inputSchema = new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        id = new { type = "string", description = "Snapshot ID." },
+                    },
+                    required = new[] { "id" },
+                    additionalProperties = false,
+                },
+            },
         ];
+    }
+
+    private static McpJsonRpcResponse HandleGetMemorySnapshot(JsonElement? id, IMcpMemoryDiagnosticsService memoryDiagnostics, JsonElement arguments)
+    {
+        var snapshotId = ReadStringArgument(arguments, "id");
+        if (string.IsNullOrWhiteSpace(snapshotId))
+            return Error(id, -32602, "Missing argument: id");
+
+        var snapshot = memoryDiagnostics.GetMemorySnapshot(snapshotId);
+        return snapshot is null
+            ? Error(id, -32602, "Memory snapshot not found")
+            : ToolSuccess(id, snapshot);
+    }
+
+    private static async Task<McpJsonRpcResponse> HandleCaptureMemorySnapshot(
+        JsonElement? id,
+        IMcpMemoryDiagnosticsService memoryDiagnostics,
+        JsonElement arguments,
+        CancellationToken cancellationToken)
+    {
+        var role = ReadStringArgument(arguments, "role") ?? "present";
+        var snapshot = await memoryDiagnostics.CaptureMemorySnapshotAsync(role, cancellationToken).ConfigureAwait(false);
+        return ToolSuccess(id, snapshot);
+    }
+
+    private static McpJsonRpcResponse HandleGetMemoryDump(JsonElement? id, IMcpMemoryDiagnosticsService memoryDiagnostics, JsonElement arguments)
+    {
+        var snapshotId = ReadStringArgument(arguments, "id");
+        if (string.IsNullOrWhiteSpace(snapshotId))
+            return Error(id, -32602, "Missing argument: id");
+
+        var snapshot = memoryDiagnostics.GetMemorySnapshot(snapshotId);
+        if (snapshot is null)
+            return Error(id, -32602, "Memory snapshot not found");
+
+        var downloadPath = memoryDiagnostics.GetRawDumpPath(snapshotId);
+        if (downloadPath is null)
+            return Error(id, -32602, "Raw memory dump is not available");
+
+        return ToolSuccess(id, new
+        {
+            snapshotId,
+            downloadUri = $"/api/mcp/memory-snapshots/{Uri.EscapeDataString(snapshotId)}/download",
+            summaryUri = $"/api/mcp/memory-snapshots/{Uri.EscapeDataString(snapshotId)}/summary",
+            sizeBytes = snapshot.RawDumpBytes,
+            sha256 = snapshot.DumpSha256,
+        });
+    }
+
+    private static McpJsonRpcResponse? HandleUnavailableMemoryTool(JsonElement? id, IMcpMemoryDiagnosticsService memoryDiagnostics)
+    {
+        var availability = memoryDiagnostics.GetAvailability();
+        return availability.Enabled
+            ? null
+            : Error(id, -32000, $"Memory snapshot collection is unavailable: {availability.Reason ?? "No startup validation reason was provided."}");
     }
 }
