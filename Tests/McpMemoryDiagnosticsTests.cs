@@ -1,4 +1,10 @@
+using HomeCompanion.Abstractions;
 using HomeCompanion.Core.Mcp;
+using HomeCompanion.Server.MemoryDiagnostics;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
 
 namespace HomeCompanion.Tests;
 
@@ -44,5 +50,107 @@ public class McpMemoryDiagnosticsTests
         Assert.That(info.HeapEntryBytes, Is.EqualTo(6000));
         Assert.That(info.RawDumpBytes, Is.EqualTo(123456));
         Assert.That(info.DumpSha256, Is.EqualTo("abc"));
+    }
+
+    [Test]
+    public void ParseHeapStat_HandlesCommaSeparatedCountsAndBytes()
+    {
+        const string output = """
+            Statistics:
+                      MT  Count TotalSize Class Name
+            7fbff6311570      68,553 6,213,170 System.String
+            7fbff63151c8       9,900 5,537,805 System.Byte[]
+            7fbff63147c8       7,778   944,788 HomeCompanion.Core.Mcp.McpMemoryStatus
+            7fbff63155c8       4,073    61,444 Free
+            """;
+
+        var entries = MemoryDiagnosticsService.ParseHeapStat(output);
+
+        Assert.That(entries, Has.Length.EqualTo(3));
+        Assert.That(entries[0].Type, Is.EqualTo("System.String"));
+        Assert.That(entries[0].Count, Is.EqualTo(68553));
+        Assert.That(entries[0].TotalBytes, Is.EqualTo(6213170));
+        Assert.That(entries.Any(entry => entry.Type == "Free"), Is.False);
+    }
+
+    [Test]
+    public async Task StartAsync_AwaitsValidationAndDisablesRelativeStorageDirectory()
+    {
+        var lifetime = new Mock<IHostApplicationLifetime>();
+        var environment = new Mock<IHostEnvironment>();
+        var lifeCycle = new Mock<IHomeCompanionLifeCycleSynchronization>();
+        environment.SetupGet(value => value.EnvironmentName).Returns("Production");
+
+        var options = Options.Create(new MemoryDiagnosticsOptions
+        {
+            Enabled = true,
+            StorageDirectory = "relative-storage",
+            DotnetDumpPath = "/definitely/missing/dotnet-dump",
+            CaptureTimeout = TimeSpan.FromMinutes(1),
+            LongRunningSnapshotDelay = TimeSpan.FromHours(48),
+        });
+
+        var service = new MemoryDiagnosticsService(
+            lifetime.Object,
+            environment.Object,
+            NullLogger<MemoryDiagnosticsService>.Instance,
+            TimeProvider.System,
+            lifeCycle.Object,
+            options);
+
+        await service.StartAsync(CancellationToken.None);
+
+        var availability = service.GetAvailability();
+        Assert.That(availability.Enabled, Is.False);
+        Assert.That(availability.Reason, Does.Contain("absolute path"));
+    }
+
+    [Test]
+    public async Task CaptureStartupAndScheduleAsync_WaitsForInitLogics()
+    {
+        var storageDirectory = Path.Combine(Path.GetTempPath(), $"hc-memory-tests-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(storageDirectory);
+
+        try
+        {
+            var lifetime = new Mock<IHostApplicationLifetime>();
+            var environment = new Mock<IHostEnvironment>();
+            var lifeCycle = new Mock<IHomeCompanionLifeCycleSynchronization>();
+            lifeCycle
+                .Setup(value => value.WaitForInitializationStageCompletedAsync(
+                    AppLifeCycleStage.InitLogics,
+                    It.IsAny<TimeSpan>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns(Task.CompletedTask);
+
+            var options = Options.Create(new MemoryDiagnosticsOptions
+            {
+                Enabled = true,
+                StorageDirectory = storageDirectory,
+                DotnetDumpPath = "/definitely/missing/dotnet-dump",
+                CaptureTimeout = TimeSpan.FromSeconds(1),
+                LongRunningSnapshotDelay = TimeSpan.FromMilliseconds(1),
+            });
+
+            var service = new MemoryDiagnosticsService(
+                lifetime.Object,
+                environment.Object,
+                NullLogger<MemoryDiagnosticsService>.Instance,
+                TimeProvider.System,
+                lifeCycle.Object,
+                options);
+
+            await service.CaptureStartupAndScheduleAsync();
+
+            lifeCycle.Verify(value => value.WaitForInitializationStageCompletedAsync(
+                AppLifeCycleStage.InitLogics,
+                It.IsAny<TimeSpan>(),
+                It.IsAny<CancellationToken>()), Times.Once);
+        }
+        finally
+        {
+            if (Directory.Exists(storageDirectory))
+                Directory.Delete(storageDirectory, recursive: true);
+        }
     }
 }

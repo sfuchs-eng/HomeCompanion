@@ -40,7 +40,6 @@ public sealed class ResourceConsumption(
 
     DateTimeOffset _lastCpuSampleTime = timeProvider.GetUtcNow();
     double _lastCpuTime = 0.0;
-    int proccessorCount = Environment.ProcessorCount;
     double _lastCpuUsage;
 
     protected override Task InitializeLatchedAsync(CancellationToken cancellationToken = default)
@@ -48,47 +47,28 @@ public sealed class ResourceConsumption(
         var avgWindow = TimeSpan.FromHours(24);
         var sampleInterval = TimeSpan.FromSeconds(60);
         var maxSamples = (int)(avgWindow.TotalSeconds / sampleInterval.TotalSeconds);
+        var memoryAverageWindow = new SlidingMetricAverageWindow(maxSamples);
+        var cpuAverageWindow = new SlidingAverageWindow(maxSamples);
 
         // Memory consumption monitoring
         var memStream = Observable.Timer(TimeSpan.Zero, sampleInterval)
-            .Select(_ =>
+            .Subscribe(__ =>
             {
                 var process = Process.GetCurrentProcess();
                 process.Refresh(); // Ensures counters are updated (especially on Windows)
 
-                return new[]
-                {
-                    new MemoryConsumptionEntry(MemoryMetric.WorkingSet, process.WorkingSet64 / (1024.0 * 1024.0)),
-                    new MemoryConsumptionEntry(MemoryMetric.PeakWorkingSet, process.PeakWorkingSet64 / (1024.0 * 1024.0)),
-                    new MemoryConsumptionEntry(MemoryMetric.PrivateMemorySize, process.PrivateMemorySize64 / (1024.0 * 1024.0)),
-                    new MemoryConsumptionEntry(MemoryMetric.VirtualMemorySize, process.VirtualMemorySize64 / (1024.0 * 1024.0 * 1024.0)),
-                    new MemoryConsumptionEntry(MemoryMetric.PagedMemorySize, process.PagedMemorySize64 / (1024.0 * 1024.0)),
-                    new MemoryConsumptionEntry(MemoryMetric.PagedSystemMemorySize, process.PagedSystemMemorySize64 / (1024.0 * 1024.0)),
-                    new MemoryConsumptionEntry(MemoryMetric.NonpagedSystemMemorySize, process.NonpagedSystemMemorySize64 / (1024.0 * 1024.0)),
-                    new MemoryConsumptionEntry(MemoryMetric.GarbageCollectorMemory, GC.GetTotalMemory(false) / (1024.0 * 1024.0))
-                };
-            })
-            .Scan(new Queue<MemoryConsumptionEntry[]>(), (queue, entry) =>
-            {
-                queue.Enqueue(entry);
-                if (queue.Count > maxSamples)
-                {
-                    queue.Dequeue();
-                }
-                return queue;
-            })
-            .Select(queue =>
-            {
-                var allEntries = queue.SelectMany(x => x).ToList();
-                var avgValues = allEntries
-                    .GroupBy(x => x.Metric)
-                    .Select(g => new MemoryConsumptionEntry(g.Key, g.Average(x => x.ValueMB)))
-                    .ToList();
+                memoryAverageWindow.AddSample(
+                    process.WorkingSet64 / (1024.0 * 1024.0),
+                    process.PeakWorkingSet64 / (1024.0 * 1024.0),
+                    process.PrivateMemorySize64 / (1024.0 * 1024.0),
+                    process.VirtualMemorySize64 / (1024.0 * 1024.0 * 1024.0),
+                    process.PagedMemorySize64 / (1024.0 * 1024.0),
+                    process.PagedSystemMemorySize64 / (1024.0 * 1024.0),
+                    process.NonpagedSystemMemorySize64 / (1024.0 * 1024.0),
+                    GC.GetTotalMemory(false) / (1024.0 * 1024.0));
 
-                return avgValues;
-            })
-            .Subscribe(avgValues => {
-                _lastMemoryConsumptionEntries = [.. avgValues];
+                var avgValues = memoryAverageWindow.GetAverages();
+                _lastMemoryConsumptionEntries = avgValues;
 
                 try
                 {
@@ -125,25 +105,16 @@ public sealed class ResourceConsumption(
                 _lastCpuTime = currentCpuTime;
                 return cpuUsage;
             })
-            .Scan(new Queue<double>(), (queue, cpuUsage) =>
-            {
-                queue.Enqueue(cpuUsage);
-                if (queue.Count > maxSamples)
-                {
-                    queue.Dequeue();
-                }
-                return queue;
-            })
-            .Select(queue => queue.Average())
             .Subscribe(cpuUsage => {
-                _lastCpuUsage = cpuUsage;
+                cpuAverageWindow.Add(cpuUsage);
+                _lastCpuUsage = cpuAverageWindow.Average;
 
                 try
                 {
                     _ = signalStore.EnqueueAsync(new InternalSignalMeasurement()
                     {
                         Measurement = "HomeCompanionCpuUsage",
-                        Fields = new Dictionary<string, object> { { "CpuUsage", cpuUsage } },
+                        Fields = new Dictionary<string, object> { { "CpuUsage", _lastCpuUsage } },
                         Timestamp = timeProvider.GetUtcNow()
                     });
                 }
@@ -166,5 +137,106 @@ public sealed class ResourceConsumption(
         }
         n.AddRecord("CPU Usage", $"{_lastCpuUsage * 100:F1} %", "The average CPU usage of the process over the last 24 hours, including all CPUs.");
         return n;
+    }
+
+    private sealed class SlidingAverageWindow
+    {
+        private readonly double[] _values;
+        private int _count;
+        private int _nextIndex;
+        private double _sum;
+
+        public SlidingAverageWindow(int capacity)
+        {
+            _values = new double[Math.Max(1, capacity)];
+        }
+
+        public void Add(double value)
+        {
+            if (_count == _values.Length)
+            {
+                _sum -= _values[_nextIndex];
+            }
+            else
+            {
+                _count++;
+            }
+
+            _values[_nextIndex] = value;
+            _sum += value;
+            _nextIndex = (_nextIndex + 1) % _values.Length;
+        }
+
+        public double Average => _count == 0 ? 0.0 : _sum / _count;
+    }
+
+    private sealed class SlidingMetricAverageWindow
+    {
+        private readonly double[][] _historyByMetric;
+        private readonly double[] _sumByMetric;
+        private int _count;
+        private int _nextIndex;
+
+        public SlidingMetricAverageWindow(int capacity)
+        {
+            var boundedCapacity = Math.Max(1, capacity);
+            var metricCount = Enum.GetValues<MemoryMetric>().Length;
+            _historyByMetric = Enumerable.Range(0, metricCount)
+                .Select(_ => new double[boundedCapacity])
+                .ToArray();
+            _sumByMetric = new double[metricCount];
+        }
+
+        public void AddSample(
+            double workingSet,
+            double peakWorkingSet,
+            double privateMemorySize,
+            double virtualMemorySize,
+            double pagedMemorySize,
+            double pagedSystemMemorySize,
+            double nonpagedSystemMemorySize,
+            double garbageCollectorMemory)
+        {
+            var sample = new[]
+            {
+                workingSet,
+                peakWorkingSet,
+                privateMemorySize,
+                virtualMemorySize,
+                pagedMemorySize,
+                pagedSystemMemorySize,
+                nonpagedSystemMemorySize,
+                garbageCollectorMemory,
+            };
+
+            var sampleCapacity = _historyByMetric[0].Length;
+            for (var i = 0; i < _historyByMetric.Length; i++)
+            {
+                if (_count == sampleCapacity)
+                {
+                    _sumByMetric[i] -= _historyByMetric[i][_nextIndex];
+                }
+
+                _historyByMetric[i][_nextIndex] = sample[i];
+                _sumByMetric[i] += sample[i];
+            }
+
+            if (_count < sampleCapacity)
+                _count++;
+
+            _nextIndex = (_nextIndex + 1) % sampleCapacity;
+        }
+
+        public MemoryConsumptionEntry[] GetAverages()
+        {
+            var result = new MemoryConsumptionEntry[_historyByMetric.Length];
+            for (var i = 0; i < _historyByMetric.Length; i++)
+            {
+                var avg = _count == 0 ? 0.0 : _sumByMetric[i] / _count;
+                result[i] = new MemoryConsumptionEntry((MemoryMetric)i, avg);
+            }
+
+            return result;
+        }
     }
 }

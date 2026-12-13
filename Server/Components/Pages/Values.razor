@@ -13,7 +13,7 @@
 
 @implements IDisposable
 
-<PageTitle>Values</PageTitle>
+<Microsoft.AspNetCore.Components.Web.PageTitle>Values</Microsoft.AspNetCore.Components.Web.PageTitle>
 
 @{
     var visibleRows = GetVisibleRows();
@@ -132,7 +132,7 @@
 
 @if (_isValueDialogOpen && _selectedValue is not null)
 {
-    <IValueView Value="@_selectedValue" OnClose="CloseValueDialog" />
+    <HomeCompanion.Server.Components.Widgets.IValueView Value="@_selectedValue" OnClose="CloseValueDialog" />
 }
 
 <style>
@@ -176,7 +176,6 @@
     ];
 
     private readonly List<ValueGridRow> _rows = [];
-    private readonly Dictionary<IValue, ValueSubscription> _subscriptions = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ColumnId, HashSet<string>> _selectedFilters = [];
     private readonly CancellationTokenSource _refreshLoopCancellation = new();
 
@@ -191,7 +190,6 @@
 
     protected override void OnInitialized()
     {
-        SubscribeToValues();
         RefreshRows();
         _refreshLoopTask = RunRefreshLoopAsync(_refreshLoopCancellation.Token);
     }
@@ -199,41 +197,7 @@
     public void Dispose()
     {
         _refreshLoopCancellation.Cancel();
-
-        foreach (var subscription in _subscriptions.Values)
-            subscription.Dispose();
-
-        _subscriptions.Clear();
         _refreshLoopCancellation.Dispose();
-    }
-
-    private void SubscribeToValues()
-    {
-        foreach (var container in ValuesContainers)
-        {
-            foreach (var value in container.GetValues())
-            {
-                if (_subscriptions.ContainsKey(value))
-                    continue;
-
-                EventHandler<ValueWrittenEventArgs> writtenHandler = (_, _) => QueueRefresh();
-                EventHandler<ValueChangedEventArgs> changedHandler = (_, _) => QueueRefresh();
-
-                value.Written += writtenHandler;
-                value.Changed += changedHandler;
-
-                _subscriptions[value] = new ValueSubscription(value, writtenHandler, changedHandler);
-            }
-        }
-    }
-
-    private void QueueRefresh()
-    {
-        _ = InvokeAsync(() =>
-        {
-            if (RefreshRows())
-                StateHasChanged();
-        });
     }
 
     private bool RefreshRows()
@@ -562,22 +526,4 @@
         ValueStatus Status,
         string StatusText,
         IValue SourceValue);
-
-    private sealed class ValueSubscription(
-        IValue value,
-        EventHandler<ValueWrittenEventArgs> writtenHandler,
-        EventHandler<ValueChangedEventArgs> changedHandler) : IDisposable
-    {
-        private bool _disposed;
-
-        public void Dispose()
-        {
-            if (_disposed)
-                return;
-
-            _disposed = true;
-            value.Written -= writtenHandler;
-            value.Changed -= changedHandler;
-        }
-    }
 }

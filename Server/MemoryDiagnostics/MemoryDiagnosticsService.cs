@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using HomeCompanion.Abstractions;
 using HomeCompanion.Core.Mcp;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -21,6 +23,7 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
     private readonly MemoryDiagnosticsOptions _options;
     private readonly CancellationTokenSource _hostStopping = new();
     private readonly IHostEnvironment _environment;
+    private readonly IHomeCompanionLifeCycleSynchronization _lifeCycleSynchronization;
     private McpMemoryDiagnosticsAvailability _availability = new(false, "Startup validation has not completed.");
 
     public MemoryDiagnosticsService(
@@ -28,16 +31,15 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
         IHostEnvironment environment,
         ILogger<MemoryDiagnosticsService> logger,
         TimeProvider timeProvider,
+        IHomeCompanionLifeCycleSynchronization lifeCycleSynchronization,
         IOptions<MemoryDiagnosticsOptions> options)
     {
         _applicationLifetime = applicationLifetime;
         _environment = environment;
         _logger = logger;
         _timeProvider = timeProvider;
+        _lifeCycleSynchronization = lifeCycleSynchronization;
         _options = options.Value;
-
-        if (Path.IsPathRooted(_options.StorageDirectory))
-            Directory.CreateDirectory(_options.StorageDirectory);
     }
 
     public McpMemoryDiagnosticsAvailability GetAvailability() => _availability;
@@ -109,30 +111,30 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
         }
     }
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    public async Task StartAsync(CancellationToken cancellationToken)
     {
-        CleanStorageAtStartup();
+        if (!CleanStorageAtStartup())
+            return;
 
         if (!_options.Enabled)
         {
             Disable("Memory snapshot collection is disabled by HomeCompanion:MemoryDiagnostics:Enabled=false.");
-            return Task.CompletedTask;
+            return;
         }
 
         if (_environment.IsDevelopment() ||
             string.Equals(_environment.EnvironmentName, "Offline", StringComparison.OrdinalIgnoreCase))
         {
             Disable($"Memory snapshot collection is disabled in the {_environment.EnvironmentName} environment.");
-            return Task.CompletedTask;
+            return;
         }
 
-        _ = ValidateStartupAsync(cancellationToken);
+        await ValidateStartupAsync(cancellationToken).ConfigureAwait(false);
         if (!_availability.Enabled)
-            return Task.CompletedTask;
+            return;
 
         _applicationLifetime.ApplicationStopping.Register(() => _hostStopping.Cancel());
-        _applicationLifetime.ApplicationStarted.Register(() => _ = CaptureStartupAndScheduleAsync());
-        return Task.CompletedTask;
+        _ = CaptureStartupAndScheduleAsync();
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
@@ -141,10 +143,17 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
         return Task.CompletedTask;
     }
 
-    private async Task CaptureStartupAndScheduleAsync()
+    internal async Task CaptureStartupAndScheduleAsync()
     {
         try
         {
+            await _lifeCycleSynchronization
+                .WaitForInitializationStageCompletedAsync(
+                    AppLifeCycleStage.InitLogics,
+                    TimeSpan.FromMinutes(10),
+                    _hostStopping.Token)
+                .ConfigureAwait(false);
+
             await CaptureMemorySnapshotAsync("startup", _hostStopping.Token).ConfigureAwait(false);
             await Task.Delay(_options.LongRunningSnapshotDelay, _timeProvider, _hostStopping.Token).ConfigureAwait(false);
             await CaptureMemorySnapshotAsync("48h", _hostStopping.Token).ConfigureAwait(false);
@@ -266,21 +275,29 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
             GC.CollectionCount(2));
     }
 
-    private static McpMemoryHeapEntry[] ParseHeapStat(string output)
+    internal static McpMemoryHeapEntry[] ParseHeapStat(string output)
     {
         var entries = new List<McpMemoryHeapEntry>();
         foreach (var line in output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
-            var match = Regex.Match(line.Trim(), @"^(\S+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$", RegexOptions.CultureInvariant);
+            var match = Regex.Match(
+                line.Trim(),
+                @"^(?:[0-9a-f]+\s+)?([\d,]+)\s+([\d,]+)\s+(.+?)\s*$",
+                RegexOptions.CultureInvariant);
             if (!match.Success)
                 continue;
 
-            if (!long.TryParse(match.Groups[2].Value, out var count)
-                || !long.TryParse(match.Groups[3].Value, out var totalBytes))
+            var countText = match.Groups[1].Value.Replace(",", string.Empty, StringComparison.Ordinal);
+            var totalBytesText = match.Groups[2].Value.Replace(",", string.Empty, StringComparison.Ordinal);
+
+            if (!long.TryParse(countText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var count)
+                || !long.TryParse(totalBytesText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var totalBytes))
                 continue;
 
-            var type = match.Groups[4].Value.Trim();
-            if (type.Length == 0 || type.Equals("Class Name", StringComparison.OrdinalIgnoreCase))
+            var type = match.Groups[3].Value.Trim();
+            if (type.Length == 0
+                || type.Equals("Class Name", StringComparison.OrdinalIgnoreCase)
+                || type.Equals("Free", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             entries.Add(new McpMemoryHeapEntry(type, count, totalBytes));
@@ -309,12 +326,18 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
 
     private bool CleanStorageAtStartup()
     {
-        if (string.IsNullOrWhiteSpace(_options.StorageDirectory))
-            return true;
+        if (string.IsNullOrWhiteSpace(_options.StorageDirectory)
+            || !Path.IsPathRooted(_options.StorageDirectory))
+        {
+            Disable("Memory snapshot storage directory must be configured as an absolute path.");
+            return false;
+        }
+
+        if (!TryEnsureStorageDirectory(isWritableCheckRequired: false))
+            return false;
 
         try
         {
-            Directory.CreateDirectory(_options.StorageDirectory);
             foreach (var file in Directory.GetFiles(_options.StorageDirectory, "*", SearchOption.AllDirectories))
             {
                 File.Delete(file);
@@ -364,18 +387,8 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
             }
         }
 
-        try
-        {
-            Directory.CreateDirectory(_options.StorageDirectory);
-            var testPath = Path.Combine(_options.StorageDirectory, $".write-test-{Guid.NewGuid():N}");
-            await File.WriteAllTextAsync(testPath, "ok", cancellationToken).ConfigureAwait(false);
-            File.Delete(testPath);
-        }
-        catch (Exception ex)
-        {
-            Disable($"Memory snapshot storage directory '{_options.StorageDirectory}' is not writable: {ex.Message}");
+        if (!TryEnsureStorageDirectory(isWritableCheckRequired: true, cancellationToken))
             return;
-        }
 
         if (_options.CaptureTimeout <= TimeSpan.Zero)
         {
@@ -414,6 +427,27 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
     {
         _availability = new McpMemoryDiagnosticsAvailability(false, reason);
         _logger.LogWarning("Memory snapshot collection disabled. Reason: {Reason}", reason);
+    }
+
+    private bool TryEnsureStorageDirectory(bool isWritableCheckRequired, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            Directory.CreateDirectory(_options.StorageDirectory);
+
+            if (!isWritableCheckRequired)
+                return true;
+
+            var testPath = Path.Combine(_options.StorageDirectory, $".write-test-{Guid.NewGuid():N}");
+            File.WriteAllText(testPath, "ok");
+            File.Delete(testPath);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Disable($"Memory snapshot storage directory '{_options.StorageDirectory}' could not be created or written: {ex.Message}");
+            return false;
+        }
     }
 
     private McpMemorySnapshot? ReadSnapshot(string path)
