@@ -5,11 +5,15 @@
 @using System.Text.RegularExpressions
 @using System.Globalization
 @using System.Runtime.CompilerServices
+@using System.Collections.Concurrent
+@using System.Reflection
+@using HomeCompanion.Events
 @using HomeCompanion.Extensions
 @using HomeCompanion.Server.Components.Widgets
 @using HomeCompanion.Values
 
 @inject IEnumerable<IValuesContainer> ValuesContainers
+@inject IEventSubscriber EventSubscriber
 
 @implements IDisposable
 
@@ -176,28 +180,42 @@
     ];
 
     private readonly List<ValueGridRow> _rows = [];
+    private readonly Dictionary<IValue, int> _rowIndexByValue = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IValue, string> _containerTypeByValue = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ColumnId, HashSet<string>> _selectedFilters = [];
-    private readonly CancellationTokenSource _refreshLoopCancellation = new();
+    private readonly CancellationTokenSource _lifetimeCancellation = new();
+    private readonly Lock _pendingRefreshLock = new();
+    private readonly HashSet<IValue> _pendingRefreshValues = new(ReferenceEqualityComparer.Instance);
+    private static readonly ConcurrentDictionary<Type, PropertyInfo?> _valueChangedSourcePropertyCache = [];
+    private static readonly TimeSpan EventRefreshDebounce = TimeSpan.FromMilliseconds(150);
+    private static readonly TimeSpan ReconciliationInterval = TimeSpan.FromSeconds(5);
 
     private string _regexPattern = string.Empty;
     private string? _regexError;
     private Regex? _regex;
     private ColumnId _sortColumn = ColumnId.ContainerType;
     private bool _sortAscending = true;
-    private Task? _refreshLoopTask;
+    private Task? _reconciliationLoopTask;
+    private IDisposable? _valueWrittenSubscription;
+    private IDisposable? _valueChangedSubscription;
+    private bool _refreshDispatchScheduled;
+    private bool _fullRefreshRequested;
     private bool _isValueDialogOpen;
     private IValue? _selectedValue;
 
     protected override void OnInitialized()
     {
         RefreshRows();
-        _refreshLoopTask = RunRefreshLoopAsync(_refreshLoopCancellation.Token);
+        SubscribeToEventBus();
+        _reconciliationLoopTask = RunReconciliationLoopAsync(_lifetimeCancellation.Token);
     }
 
     public void Dispose()
     {
-        _refreshLoopCancellation.Cancel();
-        _refreshLoopCancellation.Dispose();
+        _lifetimeCancellation.Cancel();
+        _valueWrittenSubscription?.Dispose();
+        _valueChangedSubscription?.Dispose();
+        _lifetimeCancellation.Dispose();
     }
 
     private bool RefreshRows()
@@ -208,6 +226,7 @@
 
         _rows.Clear();
         _rows.AddRange(updatedRows);
+        RebuildRowIndexes();
         return true;
     }
 
@@ -217,7 +236,7 @@
 
         foreach (var container in ValuesContainers)
         {
-            var containerType = container.GetType().Name;
+            var containerType = NormalizeDisplay(container.GetType().Name);
             foreach (var value in container.GetValues())
                 rows.Add(CreateRow(containerType, value));
         }
@@ -225,9 +244,57 @@
         return rows;
     }
 
-    private async Task RunRefreshLoopAsync(CancellationToken cancellationToken)
+    private void RebuildRowIndexes()
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        _rowIndexByValue.Clear();
+        _containerTypeByValue.Clear();
+        for (var index = 0; index < _rows.Count; index++)
+        {
+            var row = _rows[index];
+            _rowIndexByValue[row.SourceValue] = index;
+            _containerTypeByValue[row.SourceValue] = row.ContainerType;
+        }
+    }
+
+    private bool RefreshRowsForValues(IReadOnlyCollection<IValue> values)
+    {
+        if (values.Count == 0)
+            return false;
+
+        var changed = false;
+        var missingRow = false;
+
+        foreach (var value in values)
+        {
+            if (!_rowIndexByValue.TryGetValue(value, out var rowIndex))
+            {
+                missingRow = true;
+                continue;
+            }
+
+            if (!_containerTypeByValue.TryGetValue(value, out var containerType))
+            {
+                missingRow = true;
+                continue;
+            }
+
+            var refreshedRow = CreateRow(containerType, value);
+            if (_rows[rowIndex] == refreshedRow)
+                continue;
+
+            _rows[rowIndex] = refreshedRow;
+            changed = true;
+        }
+
+        if (!missingRow)
+            return changed;
+
+        return RefreshRows() || changed;
+    }
+
+    private async Task RunReconciliationLoopAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(ReconciliationInterval);
 
         try
         {
@@ -245,11 +312,114 @@
         }
     }
 
+    private void SubscribeToEventBus()
+    {
+        _valueWrittenSubscription = EventSubscriber.Subscribe<ValueWritten>(HandleValueWrittenEventAsync);
+        _valueChangedSubscription = EventSubscriber.Subscribe<ValueChanged>(HandleValueChangedEventAsync);
+    }
+
+    private ValueTask HandleValueWrittenEventAsync(ValueWritten @event, CancellationToken cancellationToken = default)
+    {
+        QueueRefreshForValue(@event.Source);
+        return ValueTask.CompletedTask;
+    }
+
+    private ValueTask HandleValueChangedEventAsync(ValueChanged @event, CancellationToken cancellationToken = default)
+    {
+        if (TryGetValueChangedSource(@event, out var source))
+            QueueRefreshForValue(source);
+        else
+            QueueFullRefresh();
+
+        return ValueTask.CompletedTask;
+    }
+
+    private void QueueRefreshForValue(IValue value)
+    {
+        var shouldDispatch = false;
+        lock (_pendingRefreshLock)
+        {
+            _pendingRefreshValues.Add(value);
+            if (!_refreshDispatchScheduled)
+            {
+                _refreshDispatchScheduled = true;
+                shouldDispatch = true;
+            }
+        }
+
+        if (shouldDispatch)
+            _ = InvokeAsync(ProcessQueuedRefreshAsync);
+    }
+
+    private void QueueFullRefresh()
+    {
+        var shouldDispatch = false;
+        lock (_pendingRefreshLock)
+        {
+            _fullRefreshRequested = true;
+            if (!_refreshDispatchScheduled)
+            {
+                _refreshDispatchScheduled = true;
+                shouldDispatch = true;
+            }
+        }
+
+        if (shouldDispatch)
+            _ = InvokeAsync(ProcessQueuedRefreshAsync);
+    }
+
+    private async Task ProcessQueuedRefreshAsync()
+    {
+        try
+        {
+            await Task.Delay(EventRefreshDebounce, _lifetimeCancellation.Token);
+        }
+        catch (OperationCanceledException) when (_lifetimeCancellation.IsCancellationRequested)
+        {
+            return;
+        }
+
+        IValue[] pendingValues;
+        bool fullRefresh;
+
+        lock (_pendingRefreshLock)
+        {
+            pendingValues = [.. _pendingRefreshValues];
+            _pendingRefreshValues.Clear();
+            fullRefresh = _fullRefreshRequested;
+            _fullRefreshRequested = false;
+            _refreshDispatchScheduled = false;
+        }
+
+        await InvokeAsync(() =>
+        {
+            var changed = fullRefresh ? RefreshRows() : RefreshRowsForValues(pendingValues);
+            if (changed)
+                StateHasChanged();
+        });
+    }
+
+    private static bool TryGetValueChangedSource(ValueChanged @event, out IValue source)
+    {
+        var sourceProperty = _valueChangedSourcePropertyCache.GetOrAdd(
+            @event.GetType(),
+            static type => type.GetProperty(nameof(ValueWritten.Source), BindingFlags.Instance | BindingFlags.Public));
+
+        if (sourceProperty?.GetValue(@event) is IValue value)
+        {
+            source = value;
+            return true;
+        }
+
+        source = null!;
+        return false;
+    }
+
     private static ValueGridRow CreateRow(string containerType, IValue value)
     {
         return new ValueGridRow(
             Key: $"{containerType}|{RuntimeHelpers.GetHashCode(value)}",
-            ContainerType: NormalizeDisplay(containerType),
+            ContainerType: containerType,
             Name: NormalizeDisplay(value.Name),
             Label: NormalizeDisplay(value.Label),
             TypeName: NormalizeDisplay(value.ValueType.Name),
