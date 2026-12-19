@@ -21,9 +21,14 @@ public sealed class MemoryDiagnosticsOptions
     public string DotnetDumpPath { get; set; } = "/opt/dotnet-tools/dotnet-dump";
 
     /// <summary>
-    /// Delay after application startup before the 48-hour snapshot is conceptually due.
+    /// Delay after application startup before the 48-hour snapshot is due.
     /// </summary>
     public TimeSpan LongRunningSnapshotDelay { get; set; } = TimeSpan.FromHours(48);
+
+    /// <summary>
+    /// Delay after application startup before the 5-day snapshot is due.
+    /// </summary>
+    public TimeSpan FiveDaySnapshotDelay { get; set; } = TimeSpan.FromDays(5);
 
     /// <summary>
     /// Maximum time allowed for dump collection and heap analysis.

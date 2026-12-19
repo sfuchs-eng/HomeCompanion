@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
+using Quartz;
 
 namespace HomeCompanion.Tests;
 
@@ -79,6 +80,7 @@ public class McpMemoryDiagnosticsTests
         var lifetime = new Mock<IHostApplicationLifetime>();
         var environment = new Mock<IHostEnvironment>();
         var lifeCycle = new Mock<IHomeCompanionLifeCycleSynchronization>();
+        var schedulerFactory = new Mock<ISchedulerFactory>();
         environment.SetupGet(value => value.EnvironmentName).Returns("Production");
 
         var options = Options.Create(new MemoryDiagnosticsOptions
@@ -96,6 +98,7 @@ public class McpMemoryDiagnosticsTests
             NullLogger<MemoryDiagnosticsService>.Instance,
             TimeProvider.System,
             lifeCycle.Object,
+            schedulerFactory.Object,
             options);
 
         await service.StartAsync(CancellationToken.None);
@@ -116,6 +119,21 @@ public class McpMemoryDiagnosticsTests
             var lifetime = new Mock<IHostApplicationLifetime>();
             var environment = new Mock<IHostEnvironment>();
             var lifeCycle = new Mock<IHomeCompanionLifeCycleSynchronization>();
+            var schedulerFactory = new Mock<ISchedulerFactory>();
+            var scheduler = new Mock<IScheduler>();
+
+            schedulerFactory
+                .Setup(value => value.GetScheduler(It.IsAny<CancellationToken>()))
+                .ReturnsAsync(scheduler.Object);
+
+            scheduler
+                .Setup(value => value.CheckExists(It.IsAny<JobKey>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(false);
+
+            scheduler
+                .Setup(value => value.ScheduleJob(It.IsAny<IJobDetail>(), It.IsAny<ITrigger>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(DateTimeOffset.UtcNow);
+
             lifeCycle
                 .Setup(value => value.WaitForInitializationStageCompletedAsync(
                     AppLifeCycleStage.InitLogics,
@@ -130,6 +148,7 @@ public class McpMemoryDiagnosticsTests
                 DotnetDumpPath = "/definitely/missing/dotnet-dump",
                 CaptureTimeout = TimeSpan.FromSeconds(1),
                 LongRunningSnapshotDelay = TimeSpan.FromMilliseconds(1),
+                FiveDaySnapshotDelay = TimeSpan.FromMilliseconds(2),
             });
 
             var service = new MemoryDiagnosticsService(
@@ -138,13 +157,29 @@ public class McpMemoryDiagnosticsTests
                 NullLogger<MemoryDiagnosticsService>.Instance,
                 TimeProvider.System,
                 lifeCycle.Object,
+                schedulerFactory.Object,
                 options);
+
+            // Bypass startup validation to focus this test on scheduling flow.
+            typeof(MemoryDiagnosticsService)
+                .GetField("_availability", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?.SetValue(service, new McpMemoryDiagnosticsAvailability(true, null));
 
             await service.CaptureStartupAndScheduleAsync();
 
             lifeCycle.Verify(value => value.WaitForInitializationStageCompletedAsync(
                 AppLifeCycleStage.InitLogics,
                 It.IsAny<TimeSpan>(),
+                It.IsAny<CancellationToken>()), Times.Once);
+
+            scheduler.Verify(value => value.ScheduleJob(
+                It.Is<IJobDetail>(job => job.Key.Name == "memory-snapshot-48h"),
+                It.IsAny<ITrigger>(),
+                It.IsAny<CancellationToken>()), Times.Once);
+
+            scheduler.Verify(value => value.ScheduleJob(
+                It.Is<IJobDetail>(job => job.Key.Name == "memory-snapshot-5d"),
+                It.IsAny<ITrigger>(),
                 It.IsAny<CancellationToken>()), Times.Once);
         }
         finally

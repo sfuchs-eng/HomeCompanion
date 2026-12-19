@@ -380,7 +380,7 @@ public static class McpEndpointExtensions
                     type = "object",
                     properties = new
                     {
-                        role = new { type = "string", description = "Optional snapshot role: present, startup, or 48h." },
+                        role = new { type = "string", description = "Optional snapshot role: present, startup, 48h, or 5d." },
                     },
                     additionalProperties = false,
                 },

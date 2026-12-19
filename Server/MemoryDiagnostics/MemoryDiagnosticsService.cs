@@ -8,6 +8,7 @@ using HomeCompanion.Core.Mcp;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Quartz;
 
 namespace HomeCompanion.Server.MemoryDiagnostics;
 
@@ -24,7 +25,14 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
     private readonly CancellationTokenSource _hostStopping = new();
     private readonly IHostEnvironment _environment;
     private readonly IHomeCompanionLifeCycleSynchronization _lifeCycleSynchronization;
+    private readonly ISchedulerFactory _schedulerFactory;
     private McpMemoryDiagnosticsAvailability _availability = new(false, "Startup validation has not completed.");
+
+    internal const string StartupRole = "startup";
+    internal const string LongRunningRole = "48h";
+    internal const string FiveDayRole = "5d";
+    private const string PresentRole = "present";
+    private const string SnapshotJobGroup = "homecompanion.memory-diagnostics";
 
     public MemoryDiagnosticsService(
         IHostApplicationLifetime applicationLifetime,
@@ -32,6 +40,7 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
         ILogger<MemoryDiagnosticsService> logger,
         TimeProvider timeProvider,
         IHomeCompanionLifeCycleSynchronization lifeCycleSynchronization,
+        ISchedulerFactory schedulerFactory,
         IOptions<MemoryDiagnosticsOptions> options)
     {
         _applicationLifetime = applicationLifetime;
@@ -39,6 +48,7 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
         _logger = logger;
         _timeProvider = timeProvider;
         _lifeCycleSynchronization = lifeCycleSynchronization;
+        _schedulerFactory = schedulerFactory;
         _options = options.Value;
     }
 
@@ -154,9 +164,9 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
                     _hostStopping.Token)
                 .ConfigureAwait(false);
 
-            await CaptureMemorySnapshotAsync("startup", _hostStopping.Token).ConfigureAwait(false);
-            await Task.Delay(_options.LongRunningSnapshotDelay, _timeProvider, _hostStopping.Token).ConfigureAwait(false);
-            await CaptureMemorySnapshotAsync("48h", _hostStopping.Token).ConfigureAwait(false);
+            await CaptureMemorySnapshotAsync(StartupRole, _hostStopping.Token).ConfigureAwait(false);
+            await ScheduleDelayedSnapshotAsync(LongRunningRole, _options.LongRunningSnapshotDelay, _hostStopping.Token).ConfigureAwait(false);
+            await ScheduleDelayedSnapshotAsync(FiveDayRole, _options.FiveDaySnapshotDelay, _hostStopping.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -179,8 +189,9 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
 
         var id = role switch
         {
-            "startup" => "startup",
-            "48h" => "48h",
+            StartupRole => StartupRole,
+            LongRunningRole => LongRunningRole,
+            FiveDayRole => FiveDayRole,
             _ => $"present-{capturedAt:yyyyMMddTHHmmssfffZ}-{Guid.NewGuid():N}".Replace(".dump", string.Empty, StringComparison.Ordinal),
         };
 
@@ -402,6 +413,12 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
             return;
         }
 
+        if (_options.FiveDaySnapshotDelay <= TimeSpan.Zero)
+        {
+            Disable("Memory snapshot FiveDaySnapshotDelay must be greater than zero.");
+            return;
+        }
+
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -506,10 +523,38 @@ public sealed class MemoryDiagnosticsService : IMcpMemoryDiagnosticsService, IHo
     {
         return role switch
         {
-            "startup" => "startup",
-            "48h" => "48h",
-            _ => "present",
+            StartupRole => StartupRole,
+            LongRunningRole => LongRunningRole,
+            FiveDayRole => FiveDayRole,
+            _ => PresentRole,
         };
+    }
+
+    private async Task ScheduleDelayedSnapshotAsync(string role, TimeSpan delay, CancellationToken cancellationToken)
+    {
+        var scheduler = await _schedulerFactory.GetScheduler(cancellationToken).ConfigureAwait(false);
+        var jobKey = new JobKey($"memory-snapshot-{role}", SnapshotJobGroup);
+        var triggerKey = new TriggerKey($"memory-snapshot-{role}-trigger", SnapshotJobGroup);
+
+        if (await scheduler.CheckExists(jobKey, cancellationToken).ConfigureAwait(false))
+            await scheduler.DeleteJob(jobKey, cancellationToken).ConfigureAwait(false);
+
+        var scheduledAtUtc = _timeProvider.GetUtcNow().Add(delay);
+
+        var job = JobBuilder.Create<MemorySnapshotCaptureQuartzJob>()
+            .WithIdentity(jobKey)
+            .UsingJobData("role", role)
+            .Build();
+
+        var trigger = TriggerBuilder.Create()
+            .WithIdentity(triggerKey)
+            .ForJob(job)
+            .StartAt(scheduledAtUtc)
+            .WithSimpleSchedule(schedule => schedule.WithMisfireHandlingInstructionFireNow())
+            .Build();
+
+        await scheduler.ScheduleJob(job, trigger, cancellationToken).ConfigureAwait(false);
+        _logger.LogInformation("Scheduled memory snapshot role {Role} at {ScheduledAtUtc}.", role, scheduledAtUtc);
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
