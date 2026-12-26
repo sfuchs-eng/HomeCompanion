@@ -4,9 +4,8 @@ Home automation framework designed to complement KNX and OpenHAB with complex/pa
 
 ## Workspace Context
 
-- This `HomeCompanion` repository is used as a submodule inside the private `HomeCompanion.Local` workspace.
+- This `HomeCompanion` repository is used as a submodule inside the private `HomeCompanion.Local` (or similar) workspace.
 - This file is the primary instruction pillar for development in `HomeCompanion`.
-- A sibling workspace folder `BHw17Logic` exists only as legacy reference and must not be developed or modified.
 - `HomeCompanion` and `HomeCompanion.Local` are greenfield solutions. Prefer clean architecture and direct redesign over compatibility layers.
 - Backward compatibility is not required unless explicitly requested for a specific task.
 
