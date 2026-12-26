@@ -115,6 +115,28 @@ public class HostingExtensionsConfigurationTests
     }
 
     [Test]
+    public void ResolveHomeCompanionJsonConfigurationPaths_IncludesLocalNamedUserConfig_AfterGenericFile()
+    {
+        var xdgConfigHome = "/tmp/xdg-config";
+        var homeDir = "/tmp/home-user";
+
+        var result = HostingExtensions.ResolveHomeCompanionJsonConfigurationPaths(
+            directoryExists: _ => false,
+            enumerateFiles: _ => [],
+            xdgConfigHomeAccessor: () => xdgConfigHome,
+            appDataPathAccessor: () => "/tmp/appdata",
+            homePathAccessor: () => homeDir,
+            localConfigurationName: "Salums");
+
+        var genericPath = HostingExtensions.NormalizePath(Path.Combine(xdgConfigHome, "HomeCompanion.json"));
+        var localPath = HostingExtensions.NormalizePath(Path.Combine(xdgConfigHome, "HomeCompanion.Salums.json"));
+
+        Assert.That(result, Does.Contain(genericPath));
+        Assert.That(result, Does.Contain(localPath));
+        Assert.That(result.IndexOf(genericPath), Is.LessThan(result.IndexOf(localPath)));
+    }
+
+    [Test]
     public void ResolveHomeCompanionJsonConfigurationPaths_IncludesConfiguredConfigDirectories()
     {
         var configuredDirectory = HostingExtensions.NormalizePath("/workspace/Config");

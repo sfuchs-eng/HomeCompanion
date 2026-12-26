@@ -36,9 +36,23 @@ public static class HostingExtensions
     /// <param name="builder">The IHostApplicationBuilder to add services to.</param>
     /// <returns>The modified IHostApplicationBuilder for chaining.</returns>
     public static IHostApplicationBuilder AddHomeCompanionCore(this IHostApplicationBuilder builder)
+        => AddHomeCompanionCore(builder, localConfigurationName: null);
+
+    /// <summary>
+    /// Adds HomeCompanion core services to the dependency injection container and allows
+    /// loading an optional local configuration suffix file from user config locations.
+    /// </summary>
+    /// <param name="builder">The IHostApplicationBuilder to add services to.</param>
+    /// <param name="localConfigurationName">
+    /// Optional local solution name (for example <c>Salums</c>) that enables loading
+    /// <c>HomeCompanion.{name}.json</c> from user config roots after generic
+    /// <c>HomeCompanion.json</c>.
+    /// </param>
+    /// <returns>The modified IHostApplicationBuilder for chaining.</returns>
+    public static IHostApplicationBuilder AddHomeCompanionCore(this IHostApplicationBuilder builder, string? localConfigurationName)
     {
         // Configure
-        builder.AddHomeCompanionConfiguration();
+        builder.AddHomeCompanionConfiguration(localConfigurationName);
         builder.Services.Configure<CoreOptions>(builder.Configuration.GetSection(AppName));
 
         // Core services
@@ -130,7 +144,7 @@ public static class HostingExtensions
     /// </remarks>
     /// <param name="builder">The <see cref="IHostApplicationBuilder"/> to configure.</param>
     /// <returns>The modified <see cref="IHostApplicationBuilder"/> for chaining.</returns>
-    public static IHostApplicationBuilder AddHomeCompanionConfiguration(this IHostApplicationBuilder builder)
+    public static IHostApplicationBuilder AddHomeCompanionConfiguration(this IHostApplicationBuilder builder, string? localConfigurationName = null)
     {
         var sources = builder.Configuration.Sources;
 
@@ -146,14 +160,18 @@ public static class HostingExtensions
         // First pass: load external HomeCompanion JSON files discoverable without relying on
         // directory settings from those external files.
         var firstPassConfiguredDirectories = ResolveConfiguredConfigDirectories(builder.Configuration, builder.Environment.ContentRootPath);
-        var firstPassPaths = ResolveHomeCompanionJsonConfigurationPaths(configuredConfigDirectories: firstPassConfiguredDirectories);
+        var firstPassPaths = ResolveHomeCompanionJsonConfigurationPaths(
+            configuredConfigDirectories: firstPassConfiguredDirectories,
+            localConfigurationName: localConfigurationName);
         ReplaceHomeCompanionJsonSources(sources, firstPassPaths);
 
         // Second pass: now that external HomeCompanion JSON files are part of the configuration,
         // re-evaluate configured directories so HomeCompanion:ConfigDirectories declared in those
         // files are also scanned during startup.
         var secondPassConfiguredDirectories = ResolveConfiguredConfigDirectories(builder.Configuration, builder.Environment.ContentRootPath);
-        var secondPassPaths = ResolveHomeCompanionJsonConfigurationPaths(configuredConfigDirectories: secondPassConfiguredDirectories);
+        var secondPassPaths = ResolveHomeCompanionJsonConfigurationPaths(
+            configuredConfigDirectories: secondPassConfiguredDirectories,
+            localConfigurationName: localConfigurationName);
         ReplaceHomeCompanionJsonSources(sources, secondPassPaths);
 
         foreach (var source in tailSources)
@@ -230,7 +248,8 @@ public static class HostingExtensions
         Func<string?>? xdgConfigHomeAccessor = null,
         Func<string>? appDataPathAccessor = null,
         Func<string?>? homePathAccessor = null,
-        IReadOnlyList<string>? configuredConfigDirectories = null)
+        IReadOnlyList<string>? configuredConfigDirectories = null,
+        string? localConfigurationName = null)
     {
         directoryExists ??= Directory.Exists;
         enumerateFiles ??= path => Directory.EnumerateFiles(path, "*", SearchOption.TopDirectoryOnly);
@@ -259,6 +278,13 @@ public static class HostingExtensions
         AddPath(Path.Combine("/etc/homecompanion", $"{AppName}.json"));
         AddPath(Path.Combine(userConfigRoot, $"{AppName}.json"));
         AddPath(Path.Combine(homeDotConfig, $"{AppName}.json"));
+
+        if (!string.IsNullOrWhiteSpace(localConfigurationName))
+        {
+            var suffix = localConfigurationName.Trim();
+            AddPath(Path.Combine(userConfigRoot, $"{AppName}.{suffix}.json"));
+            AddPath(Path.Combine(homeDotConfig, $"{AppName}.{suffix}.json"));
+        }
 
         var directories = new List<string>
         {
