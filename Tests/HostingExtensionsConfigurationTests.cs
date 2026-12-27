@@ -130,10 +130,11 @@ public class HostingExtensionsConfigurationTests
 
         var genericPath = HostingExtensions.NormalizePath(Path.Combine(xdgConfigHome, "HomeCompanion.json"));
         var localPath = HostingExtensions.NormalizePath(Path.Combine(xdgConfigHome, "HomeCompanion.Salums.json"));
+        var resultList = result.ToList();
 
-        Assert.That(result, Does.Contain(genericPath));
-        Assert.That(result, Does.Contain(localPath));
-        Assert.That(result.IndexOf(genericPath), Is.LessThan(result.IndexOf(localPath)));
+        Assert.That(resultList, Does.Contain(genericPath));
+        Assert.That(resultList, Does.Contain(localPath));
+        Assert.That(resultList.IndexOf(genericPath), Is.LessThan(resultList.IndexOf(localPath)));
     }
 
     [Test]

@@ -12,7 +12,7 @@ This specification focuses on:
 
 - minimizing hard dependencies in HomeCompanion.Core and HomeCompanion.Server
 - making Integrations.*, Logics.*, Logics.*, and Support.* optional modules
-- allowing strict no-KNX deployments without KNX compile-time dependencies
+- allowing strict no-KNX deployments without KNX compile-time dependencies by selecting Integrations.Knx or not
 - preserving existing lifecycle and routing architecture invariants
 
 ## 2. Scope
@@ -27,6 +27,7 @@ In scope:
 Out of scope:
 
 - Runtime plugin directory loading in this iteration
+- Multiple dedicated composition profile files for local host
 - Behavioral redesign of ValuesManager or event contracts
 - Changes in BHw17Logic or openhab.git repositories
 
@@ -38,7 +39,9 @@ The following decisions were confirmed and are mandatory for this refactoring:
 2. HomeCompanion.Core must remove direct references to Integrations.*, Logics.*, and KNX transport projects.
 3. HomeCompanion.Server keeps ownership of Calendar, MCP, and SystemInfo endpoints in this iteration.
 4. No-KNX deployment must have zero KNX compile-time dependencies.
-5. This specification file is the steering artifact for the refactor.
+5. Regular dependency composition is used (no separate composition profiles): if KNX is needed, depend on Integrations.Knx; otherwise do not depend on it.
+6. This specification file is the steering artifact for the refactor.
+7. Support.Knx is allowed to hold KNX configuration/code-generation dependencies for tooling scenarios, so CLI tooling does not need runtime connectivity integrations.
 
 ## 4. Current Dependency Baseline
 
@@ -176,6 +179,7 @@ graph LR
 2. HomeCompanion.Server depends on HomeCompanion.Core and server packages only.
 3. Integrations.*, Logics.*, and Support.* are optional modules.
 4. Local host selects modules via ProjectReference composition profiles.
+4. Local host selects modules via regular ProjectReference dependencies.
 5. KNX stack appears only when KNX modules are explicitly referenced.
 
 ## 5.2 Target Modular Diagram (Generic)
@@ -255,6 +259,7 @@ graph LR
 ```
 
 Constraint: in this variant, no compile-time reference path from H, S, or C to KNX1/KNX2/KNX3 is allowed.
+Selection rule: HomeCompanion.Local.Server does not reference Integrations.Knx.
 
 ## 5.4 Target Deployment Variant B: KNX Enabled
 
@@ -274,6 +279,8 @@ graph LR
     H --> SO[Support.OpenHab]
     H --> SK[Support.Knx]
 ```
+
+Selection rule: HomeCompanion.Local.Server references Integrations.Knx (which aggregates KNX low-level dependencies transitively).
 
 ## 6. Server and Core Responsibilities in Target State
 
@@ -324,6 +331,12 @@ Gap to address in later phase:
 
 - endpoint modularization contract for module-owned HTTP endpoint mapping (not required for this iteration due to locked server endpoint ownership).
 
+Tooling boundary rule:
+
+- Integrations.Knx remains runtime connectivity-focused.
+- Support.Knx owns KNX configuration/code-generation dependencies needed by tooling.
+- HomeCompanion.Cli should consume Support.Knx for KNX tooling operations and avoid pulling full runtime connectivity integrations where not required.
+
 ## 8. Dependency-Cut Matrix
 
 | Area | Current dependency | Target action | Result |
@@ -333,8 +346,10 @@ Gap to address in later phase:
 | Core -> Integrations.Mqtt | direct ProjectReference | remove | MQTT optional via local composition |
 | Core -> Integrations.Alerting | direct ProjectReference | remove | Alerting optional via local composition |
 | Core -> Logics | direct ProjectReference | remove | Logic modules optional |
+| Logics -> Integrations.Knx/OpenHab | direct ProjectReference | remove | Built-in logic modules are integration-agnostic at compile time |
+| Logics.Garden -> Integrations.Knx/OpenHab | direct ProjectReference | remove | Garden logic remains reusable without transport coupling |
 | Core -> SRF.Network.Knx/OpenHab | direct ProjectReference | remove | transport stacks optional |
-| Local host -> feature modules | mixed hard references | convert to explicit composition profiles | deterministic modular builds |
+| Local host -> feature modules | mixed hard references | convert to regular explicit references | deterministic modular builds |
 | No-KNX variant | transitive leakage risk | enforce forbidden edge checks | strict zero-KNX compile deps |
 
 ## 9. Refactoring Roadmap
@@ -359,17 +374,15 @@ Exit criteria:
 
 - Local host with full module set still starts and functions.
 
-## Phase 3: Define local composition profiles
+## Phase 3: Normalize regular dependency composition
 
-1. Introduce explicit profile documentation for local host project references.
-2. Provide at least two maintained profiles:
-   - no-knx profile
-   - knx-enabled profile
-3. Ensure profile switching requires only csproj reference changes and config.
+1. Keep one regular local host project graph and select modules through normal ProjectReference entries.
+2. Ensure KNX can be toggled by adding/removing Integrations.Knx reference only (no extra profile files).
+3. Keep OpenHAB and other transport dependencies encapsulated inside their Integrations.* projects.
 
 Exit criteria:
 
-- Both profile builds pass.
+- Build passes in no-KNX reference set and in KNX-enabled reference set.
 
 ## Phase 4: Support and logic module cleanup
 
@@ -404,11 +417,11 @@ Exit criteria:
 
 3. Profile A (no-knx):
 
-- local host compiles with no KNX module references
+- local host compiles with no Integrations.Knx reference and no KNX transitive references
 
 4. Profile B (knx-enabled):
 
-- local host compiles with KNX stack references
+- local host compiles when Integrations.Knx is referenced
 
 ## 10.3 Runtime smoke checks
 
@@ -433,7 +446,7 @@ Mitigation: add profile-aware test selection and dependency-isolated unit tests.
 ## 12. Implementation Notes for Upcoming Work
 
 1. First implementation target is HomeCompanion.Core.csproj dependency pruning.
-2. Second target is local host reference profile definitions in HomeCompanion.Local.Server.csproj.
+2. Second target is regular local host module selection through ProjectReference entries in HomeCompanion.Local.Server.csproj.
 3. Keep endpoint ownership unchanged in Server during this iteration.
 4. If endpoint contribution from modules is needed later, create a dedicated ADR for endpoint module contracts before implementation.
 
@@ -443,6 +456,7 @@ This specification is satisfied when:
 
 1. HomeCompanion.Core has no direct feature module references.
 2. HomeCompanion.Server remains minimal and feature-agnostic.
-3. Local host composes selected modules through explicit references.
+3. Local host composes selected modules through regular explicit references (no profile duplication).
 4. No-KNX profile has zero KNX compile-time dependencies.
 5. KNX-enabled profile remains functional.
+6. Logics and Logics.Garden compile without direct Integrations.Knx/OpenHab references.
