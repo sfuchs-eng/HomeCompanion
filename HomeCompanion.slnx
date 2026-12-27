@@ -21,6 +21,9 @@
   <Folder Name="/Integrations.Knx/">
     <Project Path="Integrations.Knx/HomeCompanion.Integrations.Knx.csproj" />
   </Folder>
+  <Folder Name="/Integrations.ModbusDevices/">
+    <Project Path="Integrations.ModbusDevices/HomeCompanion.Integrations.ModbusDevices.csproj" />
+  </Folder>
   <Folder Name="/Integrations.Mqtt/">
     <Project Path="Integrations.Mqtt/HomeCompanion.Integrations.Mqtt.csproj" />
   </Folder>

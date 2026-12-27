@@ -13,10 +13,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Integrations.Sonos.Abstractions\HomeCompanion.Integrations.Sonos.Abstractions.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
     <Folder Include="Events/" />
   </ItemGroup>
 
