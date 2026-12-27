@@ -678,6 +678,7 @@ For a KNX/IP Routing setup, a minimal user configuration can look like this:
 Notes for KNX configuration:
 
 - `Knx:ConnectionString` uses Falcon-style `key=value` pairs separated by `;` or `,`.
+- `Knx:System:KnxMasterFolder` must point to a folder containing `knx_master.xml` installed with ETS on the target system. `SRF.Knx.Config` no longer copies this file into application build outputs.
 - `KnxAddress` sets the local KNX individual address used in outbound cEMI frames.
 - `LocalIpAddress` selects the local network interface for KNX multicast. This is useful on hosts with multiple NICs where the default multicast route would otherwise use the wrong interface.
 - `LocalIpAddress` accepts an exact host IP, a subnet base address, or CIDR notation. Examples: `192.168.200.23`, `192.168.200.0`, `192.168.200.0/24`, `fd00:1234::/64`.
