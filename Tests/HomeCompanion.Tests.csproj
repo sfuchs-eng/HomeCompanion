@@ -29,6 +29,7 @@
     <ProjectReference Include="..\Logics\HomeCompanion.Logics.csproj" />
     <ProjectReference Include="..\Logics.Garden\HomeCompanion.Logics.Garden.csproj" />
     <ProjectReference Include="..\..\Values\HomeCompanion.Local.Values.csproj" />
+    <ProjectReference Include="..\Integrations.ModbusDevices\HomeCompanion.Integrations.ModbusDevices.csproj" />
   </ItemGroup>
 
   <ItemGroup>
