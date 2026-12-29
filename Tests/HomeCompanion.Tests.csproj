@@ -23,14 +23,14 @@
     <ProjectReference Include="..\Server\HomeCompanion.Server.csproj" />
     <ProjectReference Include="..\Core\HomeCompanion.Core.csproj" />
     <ProjectReference Include="..\Base\HomeCompanion.Base.csproj" />
+    <ProjectReference Include="..\Integrations.Alerting\HomeCompanion.Integrations.Alerting.csproj" />
     <ProjectReference Include="..\Integrations.Influx\HomeCompanion.Integrations.Influx.csproj" />
     <ProjectReference Include="..\Integrations.Knx\HomeCompanion.Integrations.Knx.csproj" />
+    <ProjectReference Include="..\Integrations.Mqtt\HomeCompanion.Integrations.Mqtt.csproj" />
     <ProjectReference Include="..\Support.OpenHab\HomeCompanion.Support.OpenHab.csproj" />
     <ProjectReference Include="..\Logics\HomeCompanion.Logics.csproj" />
     <ProjectReference Include="..\Logics.Garden\HomeCompanion.Logics.Garden.csproj" />
-    <ProjectReference Include="..\..\Values\HomeCompanion.Local.Values.csproj" />
     <ProjectReference Include="..\Integrations.ModbusDevices\HomeCompanion.Integrations.ModbusDevices.csproj" />
-    <ProjectReference Include="..\Integrations.Mqtt\HomeCompanion.Integrations.Mqtt.csproj" />
   </ItemGroup>
 
   <ItemGroup>

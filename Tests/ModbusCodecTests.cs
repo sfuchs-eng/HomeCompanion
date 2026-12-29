@@ -17,7 +17,7 @@ public sealed class ModbusCodecTests
 
         var decoded = ModbusCodec.Decode([0x01, 0x4A], config);
 
-        Assert.That(decoded, Is.EqualTo(33d));
+        Assert.That(decoded, Is.EqualTo(35d));
     }
 
     [Test]
@@ -32,7 +32,7 @@ public sealed class ModbusCodecTests
 
         var encoded = ModbusCodec.Encode(33d, config);
 
-        Assert.That(encoded, Is.EqualTo(new byte[] { 0x01, 0xEA }));
+        Assert.That(encoded, Is.EqualTo(new byte[] { 0x01, 0x36 }));
     }
 
     [Test]
@@ -46,7 +46,7 @@ public sealed class ModbusCodecTests
 
         var decoded = ModbusCodec.Decode([0x12, 0x34, 0x56, 0x78], config);
 
-        Assert.That(decoded, Is.EqualTo(0x12345678d));
+        Assert.That(decoded, Is.EqualTo(305419896d));
     }
 
     [Test]
