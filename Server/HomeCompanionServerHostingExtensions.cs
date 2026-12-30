@@ -19,6 +19,23 @@ namespace HomeCompanion.Server;
 
 public static class HomeCompanionServerHostingExtensions
 {
+    /// <summary>
+    /// Registers the Blazor Web App services required by the HomeCompanion server UI.
+    /// </summary>
+    /// <remarks>
+    /// Call this on the executable host before building the app. It pairs with
+    /// <see cref="MapHomeCompanionServerUi"/> for endpoint mapping.
+    /// </remarks>
+    public static WebApplicationBuilder AddHomeCompanionServerUi(this WebApplicationBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+
+        builder.Services.AddRazorComponents()
+            .AddInteractiveServerComponents();
+
+        return builder;
+    }
+
     public static IServiceCollection AddHomeCompanionServer(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddRadzenComponents();
@@ -94,6 +111,8 @@ public static class HomeCompanionServerHostingExtensions
 
     public static WebApplication MapHomeCompanionServer(this WebApplication app)
     {
+        ArgumentNullException.ThrowIfNull(app);
+
         if (!app.Environment.IsDevelopment())
         {
             app.UseExceptionHandler("/Error", createScopeForErrors: true);
@@ -108,6 +127,33 @@ public static class HomeCompanionServerHostingExtensions
         app.MapHomeCompanionMcp();
         app.MapHomeCompanionCalendar();
         app.MapHomeCompanionSystemInfo();
+
+        return app;
+    }
+
+    /// <summary>
+    /// Maps the HomeCompanion server UI endpoints and static assets.
+    /// </summary>
+    /// <remarks>
+    /// This method maps static web assets and Razor component endpoints based on
+    /// <see cref="IHomeCompanionPageRegistry"/>, including additional routable
+    /// page assemblies contributed by extensions.
+    /// </remarks>
+    public static WebApplication MapHomeCompanionServerUi(this WebApplication app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+
+        app.MapStaticAssets();
+
+        var pageRegistry = app.Services.GetRequiredService<IHomeCompanionPageRegistry>();
+        var additionalAssemblies = pageRegistry.AdditionalAssemblies
+            .Where(assembly => !ReferenceEquals(assembly, typeof(App).Assembly))
+            .Distinct()
+            .ToArray();
+
+        app.MapRazorComponents<App>()
+            .AddInteractiveServerRenderMode()
+            .AddAdditionalAssemblies(additionalAssemblies);
 
         return app;
     }

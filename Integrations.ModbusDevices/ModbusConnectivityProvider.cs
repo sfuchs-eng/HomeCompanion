@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 namespace HomeCompanion.Integrations.ModbusDevices;
 
 /// <summary>Hosted connectivity provider for one named Modbus route.</summary>
+[ManualConnectivityProviderRegistration]
 public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<ModbusEndpointAddress, ModbusBusEndpointMapping>
 {
     private readonly string _routeName;

@@ -12,6 +12,13 @@ The marker interface `IHomeCompanionBlazorPages` is used to identify public proj
 
 To make routable Razor components (`.razor` files with `@page`) from external/public projects compile, get discovered, and route properly in an Interactive Server Blazor Web App, configure four things cleanly across your project files, `Program.cs`, and `Routes.razor`.
 
+When hosting `HomeCompanion.Server`, prefer the dedicated helpers in the executable host startup:
+
+- `builder.AddHomeCompanionServerUi()`
+- `app.MapHomeCompanionServerUi()`
+
+These wrap the required `AddRazorComponents`/`MapStaticAssets`/`MapRazorComponents` calls and ensure extension page assemblies from `IHomeCompanionPageRegistry` are included.
+
 ---
 
 ### 1. Build Public UI Projects as Razor Class Libraries (RCL)

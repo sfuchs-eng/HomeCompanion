@@ -12,6 +12,8 @@ Host applications should call:
 
 - `services.AddHomeCompanionServer(configuration)`
 - `app.MapHomeCompanionServer()`
+- `builder.AddHomeCompanionServerUi()`
+- `app.MapHomeCompanionServerUi()`
 
 ## Quartz integration
 
@@ -96,11 +98,16 @@ public sealed class MyQuartzConfigurator : IQuartzSchedulerConfigurator
 
 `HomeCompanion.Server` is a reusable library and contains the UI static assets (including `_content/HomeCompanion.Server/*`).
 
-To correctly serve all UI assets, including Blazor framework files like `/_framework/blazor.web.js`, the executable host must also register and map Razor components itself:
+To correctly serve all UI assets, including Blazor framework files like `/_framework/blazor.web.js`, call the dedicated helper methods from the executable host:
+
+- `builder.AddHomeCompanionServerUi()`
+- `app.MapHomeCompanionServerUi()`
+
+Equivalent manual wiring remains valid:
 
 - `services.AddRazorComponents().AddInteractiveServerComponents()`
 - `app.MapStaticAssets()`
-- `app.MapRazorComponents<App>().AddInteractiveServerRenderMode()`
+- `app.MapRazorComponents<App>().AddInteractiveServerRenderMode().AddAdditionalAssemblies(...)`
 
 `app.MapHomeCompanionServer()` configures middleware and MCP endpoints, but it intentionally does not map Razor component endpoints or static web assets.
 
