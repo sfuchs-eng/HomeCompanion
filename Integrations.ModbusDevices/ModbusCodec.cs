@@ -38,6 +38,9 @@ public static class ModbusCodec
         ArgumentNullException.ThrowIfNull(targetType);
 
         var decoded = Decode(data, configuration);
+        if (targetType.IsEnum)
+            return DecodeEnum(Convert.ToDouble(decoded, System.Globalization.CultureInfo.InvariantCulture), targetType);
+
         if (unitInfo is null || !typeof(IQuantity).IsAssignableFrom(targetType))
             return decoded;
 
@@ -103,6 +106,12 @@ public static class ModbusCodec
             }
 
             throw new InvalidOperationException($"UnitsNet quantity '{quantity.QuantityInfo.Name}' has no usable Modbus unit metadata.");
+        }
+
+        if (value.GetType().IsEnum)
+        {
+            ValidateEnumValue(value);
+            return GetEnumNumericValue(value);
         }
 
         return Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
@@ -232,4 +241,72 @@ public static class ModbusCodec
     }
 
     private static ushort SwapBytes(ushort value) => (ushort)((value >> 8) | (value << 8));
+
+    private static object DecodeEnum(double numericValue, Type enumType)
+    {
+        if (!double.IsFinite(numericValue))
+            throw new InvalidDataException("Cannot decode a non-finite value to an enum.");
+
+        var integralValue = Math.Round(numericValue, MidpointRounding.AwayFromZero);
+        if (integralValue != numericValue)
+            throw new InvalidDataException($"Cannot decode non-integral value '{numericValue}' to enum '{enumType.Name}'.");
+
+        var underlyingType = Enum.GetUnderlyingType(enumType);
+        object underlyingValue;
+        try
+        {
+            underlyingValue = Convert.ChangeType(integralValue, underlyingType, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException($"Cannot convert value '{numericValue}' to the underlying type of enum '{enumType.Name}'.", ex);
+        }
+
+        var enumValue = Enum.ToObject(enumType, underlyingValue);
+        if (!IsEnumValueDefined(enumType, enumValue))
+            throw new InvalidDataException($"Decoded value '{numericValue}' is not a defined value of enum '{enumType.Name}'.");
+
+        return enumValue;
+    }
+
+    private static void ValidateEnumValue(object enumValue)
+    {
+        if (!IsEnumValueDefined(enumValue.GetType(), enumValue))
+            throw new ArgumentOutOfRangeException(nameof(enumValue), $"Enum value '{enumValue}' is not defined by enum '{enumValue.GetType().Name}'.");
+    }
+
+    private static bool IsEnumValueDefined(Type enumType, object enumValue)
+    {
+        if (Enum.IsDefined(enumType, enumValue))
+            return true;
+
+        if (enumType.IsDefined(typeof(FlagsAttribute), inherit: false))
+        {
+            var allowedBits = 0UL;
+            foreach (var definedValue in Enum.GetValues(enumType))
+                allowedBits |= GetEnumUnsignedValue(definedValue);
+
+            var valueBits = GetEnumUnsignedValue(enumValue);
+            return (valueBits & ~allowedBits) == 0;
+        }
+
+        return false;
+    }
+
+    private static double GetEnumNumericValue(object enumValue)
+        => Convert.ToDouble(enumValue, System.Globalization.CultureInfo.InvariantCulture);
+
+    private static ulong GetEnumUnsignedValue(object enumValue)
+    {
+        var underlyingType = Enum.GetUnderlyingType(enumValue.GetType());
+        return Type.GetTypeCode(underlyingType) switch
+        {
+            TypeCode.SByte => unchecked((ulong)Convert.ToInt64(enumValue, System.Globalization.CultureInfo.InvariantCulture)),
+            TypeCode.Int16 => unchecked((ulong)Convert.ToInt64(enumValue, System.Globalization.CultureInfo.InvariantCulture)),
+            TypeCode.Int32 => unchecked((ulong)Convert.ToInt64(enumValue, System.Globalization.CultureInfo.InvariantCulture)),
+            TypeCode.Int64 => unchecked((ulong)Convert.ToInt64(enumValue, System.Globalization.CultureInfo.InvariantCulture)),
+            TypeCode.Byte or TypeCode.UInt16 or TypeCode.UInt32 or TypeCode.UInt64 => Convert.ToUInt64(enumValue, System.Globalization.CultureInfo.InvariantCulture),
+            _ => throw new NotSupportedException($"Enum '{enumValue.GetType().Name}' uses unsupported underlying type '{underlyingType.Name}'.")
+        };
+    }
 }
