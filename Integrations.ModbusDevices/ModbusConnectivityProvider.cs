@@ -3,7 +3,7 @@ using HomeCompanion.Abstractions;
 using HomeCompanion.Events;
 using HomeCompanion.Values;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
+using System.Globalization;
 
 namespace HomeCompanion.Integrations.ModbusDevices;
 
@@ -21,7 +21,7 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ModbusConnectivityProvider> _logger;
     private readonly Channel<ModbusQueuedWrite> _writeQueue;
-    private readonly Dictionary<ModbusEndpointAddress, (IValue Value, ModbusBusEndpointMapping Mapping)> _endpointMap = [];
+    private readonly Dictionary<IValue, ModbusEndpointAddress> _writeTargets = [];
     private readonly Dictionary<ModbusEndpointAddress, DateTimeOffset> _lastSuccess = [];
     private CancellationTokenSource? _workerCancellation;
     private Task? _pollingTask;
@@ -95,7 +95,7 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
         _pollingTask = RunPollingAsync(_workerCancellation.Token);
         _initializationFinished = true;
 
-        _logger.LogInformation("{ProviderName} started with {MappedValues} mapped value(s).", ProviderName, _endpointMap.Count);
+        _logger.LogInformation("{ProviderName} started with {MappedValues} mapped value(s).", ProviderName, _valueMap.Count);
     }
 
     /// <inheritdoc />
@@ -115,14 +115,24 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
 
     private void BuildEndpointMap()
     {
-        _endpointMap.Clear();
-        foreach (var mapping in FindValueMappings(_containers)
-                     .Where(m => string.Equals(m.BusId.ToString(), ModbusBusEndpointMapping.GetBusId(_routeName), StringComparison.Ordinal)))
-        {
-            if (_endpointMap.ContainsKey(mapping.Mapping.Endpoint))
-                throw new InvalidOperationException($"Duplicate Modbus endpoint '{mapping.Mapping.Endpoint}' on route '{_routeName}'.");
+        _valueMap = BuildValueMap(
+            _containers,
+            ModbusBusEndpointMapping.GetBusId(_routeName),
+            mapping => mapping.Endpoint);
 
-            _endpointMap[mapping.Mapping.Endpoint] = (mapping.Value, mapping.Mapping);
+        _writeTargets.Clear();
+        foreach (var (endpoint, selection) in _valueMap)
+        {
+            if (!_writeTargets.TryAdd(selection.Value, endpoint))
+                throw new InvalidOperationException($"Value '{selection.Value.Name}' has multiple Modbus endpoints on route '{_routeName}'.");
+        }
+
+        if (_valueMap.Count == 0)
+        {
+            _logger.LogWarning(
+                "{ProviderName} discovered no Modbus mappings for bus id '{BusId}'. Polling will not publish ValueUpdateReceived events.",
+                ProviderName,
+                ModbusBusEndpointMapping.GetBusId(_routeName));
         }
     }
 
@@ -138,10 +148,13 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
                     continue;
                 }
 
-                foreach (var (endpoint, selected) in _endpointMap)
+                foreach (var (endpoint, selected) in _valueMap)
                 {
                     if (cancellationToken.IsCancellationRequested)
                         break;
+
+                    if (!selected.Mapping.Communication.HasFlag(BusCommunication.Receive))
+                        continue;
 
                     if (!endpoint.AccessMode.HasFlag(ModbusAccessMode.Read))
                         continue;
@@ -149,7 +162,7 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
                     if (!IsDeviceEnabled(endpoint.UnitId))
                         continue;
 
-                    await PollEndpointAsync(endpoint, selected.Mapping, selected.Value, cancellationToken).ConfigureAwait(false);
+                    await PollEndpointAsync(endpoint, selected, cancellationToken).ConfigureAwait(false);
                 }
 
                 await StaleCheckAsync(cancellationToken).ConfigureAwait(false);
@@ -201,11 +214,10 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
 
     private async Task PollEndpointAsync(
         ModbusEndpointAddress endpoint,
-        ModbusBusEndpointMapping mapping,
-        IValue value,
+        ValueMapping<ModbusBusEndpointMapping> target,
         CancellationToken cancellationToken)
     {
-        var config = mapping.Config ?? new ModbusBusMappingConfiguration();
+        var config = target.Mapping.Config ?? new ModbusBusMappingConfiguration();
         var quantity = endpoint.RegisterSpan == 0 ? (ushort)1 : endpoint.RegisterSpan;
         var referenceAddress = checked((ushort)(endpoint.ReferenceAddress + endpoint.AddressOffset));
 
@@ -226,15 +238,21 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
                 _ => throw new NotSupportedException($"Unsupported polling data area '{endpoint.DataArea}'.")
             };
 
-            decoded = ModbusCodec.Decode(bytes.Take(expectedByteCount(config.ElementType)).ToArray(), config);
+            decoded = ModbusCodec.Decode(
+                bytes.Take(ExpectedByteCount(config.ElementType)).ToArray(),
+                config,
+                target.Value.ValueType,
+                target.Value.Unit);
         }
+
+        decoded = CoerceToValueType(decoded, target.Value.ValueType);
 
         var timestamp = _timeProvider.GetUtcNow();
         _lastSuccess[endpoint] = timestamp;
         await _publisher.PublishAsync(new ValueUpdateReceived
         {
             Timestamp = timestamp,
-            Target = value,
+            Target = target.Value,
             Value = decoded
         }).ConfigureAwait(false);
     }
@@ -242,7 +260,7 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
     private Task StaleCheckAsync(CancellationToken cancellationToken)
     {
         var now = _timeProvider.GetUtcNow();
-        foreach (var (endpoint, selected) in _endpointMap)
+        foreach (var (endpoint, selected) in _valueMap)
         {
             var config = selected.Mapping.Config;
             if (config?.StaleAfter is not { } staleAfter)
@@ -258,58 +276,91 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
         return Task.CompletedTask;
     }
 
-    private async Task HandleWriteRequestAsync(ValueWriteRequest request, CancellationToken cancellationToken)
+    private Task HandleWriteRequestAsync(ValueWriteRequest request, CancellationToken cancellationToken)
     {
-        if (!IsEnabled || _options.ReadOnly)
-            return;
+        _ = cancellationToken;
 
-        if (!_endpointMap.TryGetValueFromIValue(request.Source, out var endpoint, out var selected))
-            return;
+        if (!IsEnabled || _options.ReadOnly)
+            return Task.CompletedTask;
+
+        if (!_writeTargets.TryGetValue(request.Source, out var endpoint) || !_valueMap.TryGetValue(endpoint, out var selected))
+            return Task.CompletedTask;
+
+        if (!selected.Mapping.Communication.HasFlag(BusCommunication.Transmit))
+            return Task.CompletedTask;
 
         if (!endpoint.AccessMode.HasFlag(ModbusAccessMode.Write))
-            return;
+            return Task.CompletedTask;
 
         var config = selected.Mapping.Config ?? new ModbusBusMappingConfiguration();
-        if (config.Minimum is double minimum && Convert.ToDouble(request.NewValue) < minimum)
+        if (request.NewValue is null)
+            throw new ArgumentNullException(nameof(request.NewValue));
+
+        var physical = ModbusCodec.GetPhysicalValue(request.NewValue, selected.Value.Unit);
+        if (config.Minimum is double minimum && physical < minimum)
             throw new ArgumentOutOfRangeException(nameof(request.NewValue), $"Value below Modbus endpoint minimum {minimum}.");
-        if (config.Maximum is double maximum && Convert.ToDouble(request.NewValue) > maximum)
+        if (config.Maximum is double maximum && physical > maximum)
             throw new ArgumentOutOfRangeException(nameof(request.NewValue), $"Value above Modbus endpoint maximum {maximum}.");
 
-        var queued = new ModbusQueuedWrite(endpoint, config, request.NewValue);
+        var queued = new ModbusQueuedWrite(endpoint, config, selected.Value.Unit, request.NewValue);
         if (!_writeQueue.Writer.TryWrite(queued))
             _logger.LogWarning("{ProviderName} write queue is full; write to '{ValueName}' was rejected.", ProviderName, request.Source.Name);
+
+        return Task.CompletedTask;
     }
 
     private async Task RunWriteQueueAsync(CancellationToken cancellationToken)
     {
-        await foreach (var queued in _writeQueue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        try
         {
-            try
+            await foreach (var queued in _writeQueue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (!await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false))
-                    continue;
+                try
+                {
+                    if (!await EnsureConnectedAsync(cancellationToken).ConfigureAwait(false))
+                        continue;
 
-                if (_options.ReadOnly)
-                    continue;
+                    if (_options.ReadOnly)
+                        continue;
 
-                var address = checked((ushort)(queued.Endpoint.ReferenceAddress + queued.Endpoint.AddressOffset));
-                var data = ModbusCodec.Encode(queued.Value!, queued.Configuration);
+                    var address = checked((ushort)(queued.Endpoint.ReferenceAddress + queued.Endpoint.AddressOffset));
 
-                if (queued.Endpoint.DataArea == ModbusDataArea.HoldingRegister)
-                    await _connection.WriteMultipleRegistersAsync(queued.Endpoint.UnitId, address, data, cancellationToken).ConfigureAwait(false);
-                else
-                    throw new NotSupportedException($"Data area '{queued.Endpoint.DataArea}' does not support register writes in this implementation.");
+                    if (queued.Endpoint.DataArea == ModbusDataArea.Coil)
+                    {
+                        var coil = ModbusCodec.GetPhysicalValue(queued.Value!, queued.Unit);
+                        if (coil is < 0 or > 1 && coil != 0 && coil != 1)
+                            throw new ArgumentOutOfRangeException(nameof(queued.Value), "Coil values must encode to 0 or 1.");
+                        await _connection.WriteMultipleCoilsAsync(
+                            queued.Endpoint.UnitId,
+                            address,
+                            [coil != 0d],
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var data = ModbusCodec.Encode(queued.Value!, queued.Configuration, queued.Unit);
 
-                _logger.LogDebug("{ProviderName} wrote value to endpoint {Endpoint}.", ProviderName, queued.Endpoint);
+                        if (queued.Endpoint.DataArea == ModbusDataArea.HoldingRegister)
+                            await _connection.WriteMultipleRegistersAsync(queued.Endpoint.UnitId, address, data, cancellationToken).ConfigureAwait(false);
+                        else
+                            throw new NotSupportedException($"Data area '{queued.Endpoint.DataArea}' does not support register writes in this implementation.");
+                    }
+
+                    _logger.LogDebug("{ProviderName} wrote value to endpoint {Endpoint}.", ProviderName, queued.Endpoint);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "{ProviderName} write to endpoint {Endpoint} failed.", ProviderName, queued.Endpoint);
+                }
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "{ProviderName} write to endpoint {Endpoint} failed.", ProviderName, queued.Endpoint);
-            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Expected when shutdown cancels channel enumeration.
         }
     }
 
@@ -320,7 +371,26 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
         return true;
     }
 
-    private static int expectedByteCount(ModbusElementType elementType) => elementType switch
+    private static object CoerceToValueType(object value, Type valueType)
+    {
+        var targetType = Nullable.GetUnderlyingType(valueType) ?? valueType;
+        if (targetType.IsInstanceOfType(value))
+            return value;
+
+        try
+        {
+            return Convert.ChangeType(value, targetType, CultureInfo.InvariantCulture)
+                ?? throw new InvalidOperationException($"Failed to convert decoded value to target type '{targetType.Name}'.");
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"Failed to convert decoded value type '{value.GetType().Name}' to target type '{targetType.Name}'.",
+                ex);
+        }
+    }
+
+    private static int ExpectedByteCount(ModbusElementType elementType) => elementType switch
     {
         ModbusElementType.Int16 or ModbusElementType.UInt16 => 2,
         ModbusElementType.Int32 or ModbusElementType.UInt32 or ModbusElementType.Float32 => 4,
@@ -330,28 +400,6 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
     private readonly record struct ModbusQueuedWrite(
         ModbusEndpointAddress Endpoint,
         ModbusBusMappingConfiguration Configuration,
+        ValueUnitInfo? Unit,
         object? Value);
-}
-
-internal static class ModbusEndpointMapExtensions
-{
-    public static bool TryGetValueFromIValue(
-        this Dictionary<ModbusEndpointAddress, (IValue Value, ModbusBusEndpointMapping Mapping)> map,
-        IValue value,
-        out ModbusEndpointAddress endpoint,
-        out (IValue Value, ModbusBusEndpointMapping Mapping) selected)
-    {
-        foreach (var (candidateEndpoint, candidate) in map)
-        {
-            if (ReferenceEquals(candidate.Value, value))
-            {
-                endpoint = candidateEndpoint;
-                selected = candidate;
-                return true;
-            }
-        }
-        endpoint = default;
-        selected = default;
-        return false;
-    }
 }

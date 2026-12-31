@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using HomeCompanion.Values;
+using UnitsNet;
 
 namespace HomeCompanion.Integrations.ModbusDevices;
 
@@ -26,13 +28,36 @@ public static class ModbusCodec
         return raw * configuration.Factor + configuration.Offset;
     }
 
+    /// <summary>Decodes a register payload and converts it to a configured UnitsNet quantity when applicable.</summary>
+    public static object Decode(
+        byte[] data,
+        ModbusBusMappingConfiguration configuration,
+        Type targetType,
+        ValueUnitInfo? unitInfo)
+    {
+        ArgumentNullException.ThrowIfNull(targetType);
+
+        var decoded = Decode(data, configuration);
+        if (unitInfo is null || !typeof(IQuantity).IsAssignableFrom(targetType))
+            return decoded;
+
+        var physical = Convert.ToDouble(decoded, System.Globalization.CultureInfo.InvariantCulture);
+        return Quantity.TryFrom(physical, unitInfo.QuantityName, unitInfo.UnitName, out var quantity)
+            ? quantity
+            : decoded;
+    }
+
     /// <summary>Encodes a physical value to raw register bytes.</summary>
     public static byte[] Encode(object value, ModbusBusMappingConfiguration configuration)
+        => Encode(value, configuration, null);
+
+    /// <summary>Encodes a physical value to raw register bytes, including UnitsNet quantity conversion.</summary>
+    public static byte[] Encode(object value, ModbusBusMappingConfiguration configuration, ValueUnitInfo? unitInfo)
     {
         ArgumentNullException.ThrowIfNull(value);
         ArgumentNullException.ThrowIfNull(configuration);
 
-        var physical = Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+        var physical = GetPhysicalValue(value, unitInfo);
         if (configuration.Minimum is double minimum && physical < minimum)
             throw new ArgumentOutOfRangeException(nameof(value), $"Value below Modbus endpoint minimum {minimum}.");
         if (configuration.Maximum is double maximum && physical > maximum)
@@ -52,6 +77,35 @@ public static class ModbusCodec
             ModbusElementType.Float64 => throw new NotSupportedException("Float64 encoding is not implemented by this initial codec."),
             _ => throw new NotSupportedException($"Unsupported Modbus element type '{configuration.ElementType}'.")
         };
+    }
+
+    /// <summary>Gets the numeric physical value represented by a scalar or UnitsNet quantity.</summary>
+    public static double GetPhysicalValue(object value, ValueUnitInfo? unitInfo)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+
+        if (value is IQuantity quantity)
+        {
+            if (unitInfo is not null
+                && Quantity.TryFrom(1d, unitInfo.QuantityName, unitInfo.UnitName, out var configuredUnitQuantity)
+                && configuredUnitQuantity is not null)
+            {
+                try
+                {
+                    return quantity.ToUnit(configuredUnitQuantity.Unit).As(configuredUnitQuantity.Unit);
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot convert UnitsNet quantity '{quantity.QuantityInfo.Name}' to configured unit '{unitInfo.QuantityName}:{unitInfo.UnitName}'.",
+                        ex);
+                }
+            }
+
+            throw new InvalidOperationException($"UnitsNet quantity '{quantity.QuantityInfo.Name}' has no usable Modbus unit metadata.");
+        }
+
+        return Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static double ReadInt16(byte[] data)
