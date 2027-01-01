@@ -98,6 +98,18 @@ public sealed class MyQuartzConfigurator : IQuartzSchedulerConfigurator
 
 `HomeCompanion.Server` is a reusable library and contains the UI static assets (including `_content/HomeCompanion.Server/*`).
 
+The executable host must also reference the ASP.NET Core internal framework assets package matching the installed runtime. This makes `blazor.web.js` and `blazor.server.js` available below `/_framework/*`:
+
+```xml
+<PackageReference Include="Microsoft.AspNetCore.App.Internal.Assets"
+                  Version="10.0.16"
+                  PrivateAssets="all" />
+```
+
+Choose the package version matching the host runtime (for example, `10.0.16` for ASP.NET Core 10.0.16). The reference is build/discovery-time infrastructure and should use `PrivateAssets="all"`.
+
+Without this package, Razor component endpoints and `_blazor/negotiate` may work while `/_framework/blazor.web.js` returns 404, leaving interactive Server pages as non-responsive static HTML.
+
 To correctly serve all UI assets, including Blazor framework files like `/_framework/blazor.web.js`, call the dedicated helper methods from the executable host:
 
 - `builder.AddHomeCompanionServerUi()`

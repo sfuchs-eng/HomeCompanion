@@ -547,6 +547,17 @@ Important host wiring note for library hosts:
 
 - UI files from `HomeCompanion.Server` are served from `_content/HomeCompanion.Server/*`
 - Blazor framework bootstrap files are served from `/_framework/*`
+- The executable host project must reference `Microsoft.AspNetCore.App.Internal.Assets` for the installed ASP.NET Core runtime version. This package supplies `blazor.web.js` and `blazor.server.js` as static web assets. Add it to the local host `.csproj` with `PrivateAssets="all"`:
+
+```xml
+<ItemGroup>
+  <PackageReference Include="Microsoft.AspNetCore.App.Internal.Assets"
+                    Version="10.0.16"
+                    PrivateAssets="all" />
+</ItemGroup>
+```
+
+  Use the package version that matches the host's ASP.NET Core runtime. Without this package, Razor components and `_blazor/negotiate` may appear configured, but `/_framework/blazor.web.js` will return 404 and interactive buttons and live event updates will not work.
 - In a host/library split, call `builder.AddHomeCompanionServerUi()` and `app.MapHomeCompanionServerUi()` in addition to `AddHomeCompanionServer`/`MapHomeCompanionServer`, otherwise routes like `/_framework/blazor.web.js` may not be generated and interactivity will fail
 - `HomeCompanion.Local.Server` includes a minimal host-side Razor component (`Server/Components/FrameworkStaticAssetProbe.razor`) to keep host Razor static-web-assets discovery active in this split architecture
 

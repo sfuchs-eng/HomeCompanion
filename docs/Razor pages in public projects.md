@@ -19,6 +19,16 @@ When hosting `HomeCompanion.Server`, prefer the dedicated helpers in the executa
 
 These wrap the required `AddRazorComponents`/`MapStaticAssets`/`MapRazorComponents` calls and ensure extension page assemblies from `IHomeCompanionPageRegistry` are included.
 
+The executable host project must also reference the framework asset package for the ASP.NET Core runtime it uses:
+
+```xml
+<PackageReference Include="Microsoft.AspNetCore.App.Internal.Assets"
+                  Version="10.0.16"
+                  PrivateAssets="all" />
+```
+
+This package supplies the Blazor framework bootstrap scripts as static web assets, including `/_framework/blazor.web.js` and `/_framework/blazor.server.js`. Match the package version to the installed ASP.NET Core runtime. Missing framework assets produce a 404 for `/_framework/blazor.web.js`; pages then render as static HTML and `@onclick` handlers, forms, modal buttons, and live event subscriptions have no active server circuit.
+
 ---
 
 ### 1. Build Public UI Projects as Razor Class Libraries (RCL)
@@ -137,6 +147,7 @@ By following these guidelines and being aware of the common pitfalls, you can su
 
 To ensure your public project is correctly set up for routing Razor pages, follow this checklist:
 
+1. Reference `Microsoft.AspNetCore.App.Internal.Assets` from the executable local host project, using a version matching the ASP.NET Core runtime, with `PrivateAssets="all"`. This is required to serve `/_framework/blazor.web.js` and establish interactive server circuits.
 1. Keep routable components in the RCL and add `@page` directly to the public component. Do not add local host wrapper components.
 1. Add `@rendermode InteractiveServer` to interactive pages.
 1. Add an `_Imports.razor` file containing the Razor namespaces required by all components in the project. In particular, include `Microsoft.AspNetCore.Components` and `Microsoft.AspNetCore.Components.Web` so directives such as `@onclick` compile correctly.
