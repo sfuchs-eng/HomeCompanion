@@ -114,6 +114,27 @@ public class ModbusConnectivityProviderTests
         });
     }
 
+    [Test]
+    public async Task StopAsync_WithCanceledHostToken_StillDisconnects()
+    {
+        var bus = new EventBus(NullLogger<EventBus>.Instance);
+        var connection = new StubModbusConnection([0x00, 0x17]);
+        var container = new TestContainer(BusCommunication.Receive | BusCommunication.Transmit);
+        var provider = CreateProvider(bus, connection, container);
+
+        await RunWithBusAsync(bus, async () =>
+        {
+            await provider.StartAsync(CancellationToken.None);
+            using var canceled = new CancellationTokenSource();
+            await canceled.CancelAsync();
+
+            Assert.DoesNotThrowAsync(async () => await provider.StopAsync(canceled.Token));
+            Assert.That(connection.DisconnectCount, Is.EqualTo(1));
+            Assert.That(connection.IsConnected, Is.False);
+            Assert.That(provider.IsConnected, Is.False);
+        });
+    }
+
     private static ModbusConnectivityProvider CreateProvider(
         EventBus bus,
         StubModbusConnection connection,
@@ -259,6 +280,7 @@ public class ModbusConnectivityProviderTests
 
         public bool IsConnected { get; private set; }
         public int HoldingReadCount { get; private set; }
+        public int DisconnectCount { get; private set; }
         public Dictionary<ushort, byte[]> HoldingWrites { get; } = [];
         public Dictionary<ushort, bool> CoilWrites { get; } = [];
 
@@ -270,6 +292,7 @@ public class ModbusConnectivityProviderTests
 
         public Task DisconnectAsync(CancellationToken cancellationToken)
         {
+            DisconnectCount++;
             IsConnected = false;
             return Task.CompletedTask;
         }

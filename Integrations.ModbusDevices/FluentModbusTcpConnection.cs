@@ -211,7 +211,23 @@ public sealed class FluentModbusTcpConnection : IModbusConnection
     {
         try
         {
-            await DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+            await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await Task.Run(() =>
+                {
+                    _rtuClient?.Disconnect();
+                    _tcpClient?.Disconnect();
+                }).ConfigureAwait(false);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+        catch (Exception)
+        {
+            // Disposal is best-effort and must not prevent host shutdown.
         }
         finally
         {

@@ -103,13 +103,50 @@ public sealed class ModbusConnectivityProvider : ConnectivityProviderBase<Modbus
     {
         SubscribeValueWriteRequests(_subscriber, static (_, _) => Task.CompletedTask);
         _workerCancellation?.Cancel();
+        _writeQueue.Writer.TryComplete();
 
-        var tasks = new[] { _pollingTask, _writeTask }.Where(t => t is not null).Cast<Task>().ToArray();
+        var tasks = new[] { _pollingTask, _writeTask }
+            .Where(task => task is not null)
+            .Cast<Task>()
+            .ToArray();
+
         if (tasks.Length > 0)
-            await Task.WhenAll(tasks).WaitAsync(cancellationToken).ConfigureAwait(false);
+        {
+            try
+            {
+                await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                _logger.LogWarning("{ProviderName} timed out waiting for background workers to stop.", ProviderName);
+            }
+            catch (OperationCanceledException)
+            {
+                // Worker cancellation is the normal shutdown path.
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "{ProviderName} background worker cleanup encountered an error.", ProviderName);
+            }
+        }
 
-        await _connection.DisconnectAsync(cancellationToken).ConfigureAwait(false);
-        _isConnected = false;
+        try
+        {
+            await _connection.DisconnectAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning("{ProviderName} timed out while disconnecting.", ProviderName);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "{ProviderName} disconnect encountered an error.", ProviderName);
+        }
+        finally
+        {
+            _isConnected = false;
+        }
+
         _logger.LogInformation("{ProviderName} stopped.", ProviderName);
     }
 

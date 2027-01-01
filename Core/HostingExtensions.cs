@@ -817,9 +817,20 @@ public static class HostingExtensions
                 {
                     _logger?.LogDebug("Host cancellation requested while waiting for provider startup task.");
                 }
+                catch (Exception ex)
+                {
+                    _logger?.LogError(ex, "Connectivity provider startup failed during shutdown.");
+                }
             }
 
-            await _inner.StopAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await _inner.StopAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Connectivity provider failed during shutdown.");
+            }
         }
     }
 
